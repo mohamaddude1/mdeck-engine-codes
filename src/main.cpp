@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-/* MDeck Engine Codes v0.6.0 - ONE native QNX package, all 36 ECUs.
+/* MDeck Engine Codes v0.6.1 - ONE native QNX package, all 36 ECUs.
  * Primary route: direct HSFZ TCP socket to the gateway as tester F4
  * (src/hsfz_transport.hpp), which has no bridge diag policy cap.
  * Fallback when no gateway answers (gateway Ethernet may be off with
@@ -80,30 +80,72 @@ bool bridge_can_clear(uint8_t ecu) {
   return false;
 }
 
-// HSFZ primary, bridge subset fallback. Fallback only when the HSFZ
-// link itself is down (kNoRoute: no gateway / socket dead), never
-// when an ECU merely stayed silent (kTimeout is that ECU's answer).
-// After a link failure HSFZ is retried at most every 30 s so a scan
-// with no gateway does not pay discovery per ECU.
+// HSFZ primary, bridge subset fallback. Fallback rules (v0.6.1,
+// from a 2026-12-15 car log: no TCP answer from any candidate,
+// then one failed attempt blacked HSFZ out for 30 s and the scan
+// silently covered only the bridge 12):
+//  - A validated gateway's per-ECU silence (kTimeout/kBusy, incl.
+//    gateway error frames) is that ECU's answer: no bridge, no
+//    blackout; the core retry pass re-asks it once.
+//  - A dead link (kNoRoute) gets one immediate reconnect+wake
+//    retry for the same ECU before any fallback.
+//  - Only when no gateway can be reached at all does the bridge
+//    subset answer, and HSFZ is re-tried after a short 6 s
+//    cooldown (not 30 s) so a gateway that wakes mid-scan, or an
+//    ENET adapter plugged in after the scan started, is picked up
+//    by later ECUs and by the retry pass.
+//  - An unvalidated host (connected, never answered tester-
+//    present) that then stays silent falls back to the bridge for
+//    covered ECUs instead of eating every ECU timeout.
 struct CompositeTransport : Transport {
   HsfzTransport hsfz;
   DiagTransport bridge;
   bool bridge_ok;
   uint64_t hsfz_retry_at;
-  CompositeTransport() : bridge_ok(false), hsfz_retry_at(0) {}
+  bool used_bridge;  // last scan touched the 12-ECU subset
+  int wake_attempts;  // full gateway wakes this command (cap 2)
+  CompositeTransport() : bridge_ok(false), hsfz_retry_at(0),
+                         used_bridge(false), wake_attempts(0) {}
+  // Per command (scan/clear/rescan): at most two full ~25 s wakes
+  // - one at the start, one later (retry pass / ENET plugged in
+  // mid-scan) - never one per ECU.
+  void begin_command() { wake_attempts = 0; used_bridge = false; }
   bool hsfz_usable() {
-    return hsfz.connected() || hsfz_now_ms() >= hsfz_retry_at;
+    return hsfz.connected() ||
+           (wake_attempts < 2 && hsfz_now_ms() >= hsfz_retry_at);
+  }
+  void note_hsfz_down() {
+    ++wake_attempts;
+    hsfz_retry_at = hsfz_now_ms() + 6000;
+    nbt::app::log_info("engine-codes HSFZ down (%s), bridge fallback %s",
+                       hsfz.last_error[0] ? hsfz.last_error : "no route",
+                       bridge_ok ? "for subset" : "unavailable");
   }
   template <typename F, typename G>
   int route(uint8_t ecu, F via_hsfz, G via_bridge) {
     if (hsfz_usable()) {
-      const int st = via_hsfz();
-      if (st != kNoRoute) return st;
-      hsfz_retry_at = hsfz_now_ms() + 30000;
-      nbt::app::log_info("engine-codes HSFZ down, bridge fallback %s",
-                         bridge_ok ? "for subset" : "unavailable");
+      const bool was_validated = hsfz.validated;
+      int st = via_hsfz();
+      if (st == kNoRoute && was_validated) {
+        // Link died mid-scan: reconnect (wake rounds) and ask the
+        // same ECU once more before giving this ECU to the bridge.
+        st = via_hsfz();
+      }
+      if (st != kNoRoute) {
+        if (hsfz.validated) wake_attempts = 0;  // gateway is up
+        if (st == kTimeout && !hsfz.validated && bridge_ok &&
+            bridge_covers(ecu)) {
+          const int bst = via_bridge();
+          if (bst == kOk) { used_bridge = true; return bst; }
+        }
+        return st;
+      }
+      note_hsfz_down();
     }
-    if (bridge_ok && bridge_covers(ecu)) return via_bridge();
+    if (bridge_ok && bridge_covers(ecu)) {
+      used_bridge = true;
+      return via_bridge();
+    }
     return kNoRoute;
   }
   int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
@@ -113,12 +155,19 @@ struct CompositeTransport : Transport {
         [&] { return bridge.codes(ecu, mask, out, cap, size, nrc); });
   }
   int clear(uint8_t ecu, uint8_t* nrc) {
+    // Clear is never re-sent: one HSFZ attempt (its own connect
+    // wake included); only a link that never came up (kNoRoute
+    // before any byte could be accepted) may fall to the bridge,
+    // and the mandatory re-read decides the outcome either way.
     if (hsfz_usable()) {
       const int st = hsfz.clear(ecu, nrc);
       if (st != kNoRoute) return st;
-      hsfz_retry_at = hsfz_now_ms() + 30000;
+      note_hsfz_down();
     }
-    if (bridge_ok && bridge_can_clear(ecu)) return bridge.clear(ecu, nrc);
+    if (bridge_ok && bridge_can_clear(ecu)) {
+      used_bridge = true;
+      return bridge.clear(ecu, nrc);
+    }
     if (bridge_ok && bridge_covers(ecu)) return kRefused;  // codes-only
     return kNoRoute;
   }
@@ -133,6 +182,19 @@ struct CompositeTransport : Transport {
     return route(ecu,
         [&] { return hsfz.snapshot(ecu, code, out, cap, size, nrc); },
         [&] { return bridge.snapshot(ecu, code, out, cap, size, nrc); });
+  }
+  // Honest route line for the UI: never claims all 36 unless a
+  // validated gateway is actually connected.
+  void route_label(char* buf, size_t cap) {
+    if (hsfz.connected() && hsfz.validated)
+      snprintf(buf, cap, "HSFZ gateway %s - all 36 ECUs", hsfz.host);
+    else if (hsfz.connected())
+      snprintf(buf, cap, "HSFZ %s unvalidated - rescan", hsfz.host);
+    else if (bridge_ok)
+      snprintf(buf, cap,
+               "Bridge only 12/36 - plug ENET into OBD");
+    else
+      snprintf(buf, cap, "No gateway - plug ENET into OBD, rescan");
   }
 };
 
@@ -154,7 +216,12 @@ bool parked_ok(void*) {
                      : p.known_parked() ? "parked" : "unknown");
   return !p.known_moving();
 }
+void beat_rearm();  // defined below; wake rounds re-arm via log
 void hsfz_log(void*, const char* msg) {
+  // Wake rounds can run ~25 s: every transport log line re-arms
+  // the 30 s heartbeat Beat so the manager never kills a scan
+  // that is still legitimately waking the gateway.
+  beat_rearm();
   nbt::app::log_info("engine-codes %s", msg);
 }
 
@@ -264,9 +331,11 @@ void* worker(void*) {
       fclose(f);
     }
     beat_rearm();  // discovery + candidates can block for seconds
-    const bool hsfz_ok = real.hsfz.connect_gateway();
+    // One wake round at startup so the UI is not held ~25 s; the
+    // first scan runs the full wake (connect_gateway default).
+    const bool hsfz_ok = real.hsfz.connect_gateway(1);
     beat_stop();
-    if (!hsfz_ok) real.hsfz_retry_at = hsfz_now_ms() + 30000;
+    if (!hsfz_ok) real.hsfz_retry_at = 0;  // scan wakes at once
     ok = hsfz_ok || real.bridge_ok;
     g_transport = &real;  // retries HSFZ later even if down now
     nbt::app::log_info(
@@ -278,19 +347,16 @@ void* worker(void*) {
   }
   pthread_mutex_lock(&g_mu);
   g_state.diag_available = ok;
-  if (!g_sim)
-    snprintf(g_state.route, sizeof(g_state.route), "%s",
-             real.hsfz.connected() ? "HSFZ direct - all 36 ECUs"
-             : real.bridge_ok ? "Bridge fallback: 12 ECUs only"
-                              : "No gateway - ENET in OBD may be needed");
+  if (!g_sim) real.route_label(g_state.route, sizeof(g_state.route));
   if (!ok) snprintf(g_state.toast, sizeof(g_state.toast),
-                    "No gateway - ENET in OBD may be needed");
+                    "No gateway - plug ENET into OBD, rescan");
   pthread_mutex_unlock(&g_mu);
 
   while (!g_quit) {
     if (g_cmd == kCmdNone || !g_transport) { usleep(20000); continue; }
     const int cmd = g_cmd; const int arg = g_cmd_arg;
     g_cmd = kCmdNone; g_cancel = false;
+    if (!g_sim) real.begin_command();
     beat_rearm();  // HSFZ batch/command heartbeat; progress re-arms
     if (cmd == kCmdScanAll || cmd == kCmdScanBatch ||
         cmd == kCmdClearAll || cmd == kCmdClearBatch ||
@@ -326,26 +392,45 @@ void* worker(void*) {
     // Run on a private Engine copy; publish it under the mutex as results
     // land so the UI counts stay live.
     if (cmd == kCmdScanAll) {
-      // Inline scan loop so each result is published as it lands.
-      int done = 0;
-      for (int k = 0; k < active_count() && !should_stop(NULL); ++k) {
-        const int i = active_index(k);
-        progress(NULL, work, i, "Scanning", done, active_count());
-        scan_one(*g_transport, work, i);
-        ++done;
-        pthread_mutex_lock(&g_mu); g_state.engine = work;
-        pthread_mutex_unlock(&g_mu);
-        progress(NULL, work, i, "Scanning", done, active_count());
-      }
-      if (done == active_count()) work.scanned_once = true;
+      // Core scan: first pass + retry pass over silent/busy ECUs,
+      // published as results land.
+      struct Pub {
+        Engine* work;
+        CompositeTransport* realp;
+        static void fn(void* ctx, const Engine& e, int i, const char* ph,
+                       int done, int total) {
+          Pub* self = static_cast<Pub*>(ctx);
+          *self->work = e;
+          pthread_mutex_lock(&g_mu); g_state.engine = e;
+          if (self->realp)
+            self->realp->route_label(g_state.route,
+                                     sizeof(g_state.route));
+          pthread_mutex_unlock(&g_mu);
+          // First ECU with no gateway yet = waking it (up to ~25 s
+          // of discovery rounds); say so instead of looking hung.
+          const bool waking = self->realp && done == 0 &&
+                              !self->realp->hsfz.connected() &&
+                              ph[0] == 'S';
+          progress(NULL, e, i, waking ? "Waking gateway" : ph, done,
+                   total);
+        }
+      } pub;
+      pub.work = &work; pub.realp = g_sim ? NULL : &real;
+      const int done = scan_all(*g_transport, work, &Pub::fn, &pub,
+                                &should_stop);
       pthread_mutex_lock(&g_mu); g_state.engine = work;
+      if (!g_sim) real.route_label(g_state.route, sizeof(g_state.route));
       pthread_mutex_unlock(&g_mu);
-      char toast[96];
+      char toast[128];
       snprintf(toast, sizeof(toast),
-               "Scan done: %d faulted, %d no answer%s",
-               work.faulted_ecus(), work.no_answer(),
-               work.single_dme() ? " - single DME" : "");
-      if (work.faulted_ecus() + work.count_state(kClean) > 0) {
+               "Scan: %d/%d answered, %d faulted, %d no answer%s%s",
+               work.answered(), active_count(), work.faulted_ecus(),
+               work.no_answer(),
+               work.single_dme() ? " - single DME" : "",
+               (!g_sim && real.used_bridge && !real.hsfz.validated)
+                   ? " - INCOMPLETE, bridge only" : "");
+      nbt::app::log_info("engine-codes %s (done=%d)", toast, done);
+      if (work.answered() > 0) {
         pthread_mutex_lock(&g_mu); g_state.diag_available = true;
         pthread_mutex_unlock(&g_mu);
       }
@@ -355,27 +440,42 @@ void* worker(void*) {
       // One batch (12 by default), published as results land.
       struct Pub {
         Engine* work;
+        CompositeTransport* realp;
         static void fn(void* ctx, const Engine& e, int i, const char* ph,
                        int done, int total) {
           Pub* self = static_cast<Pub*>(ctx);
           *self->work = e;
           pthread_mutex_lock(&g_mu); g_state.engine = e;
+          if (self->realp)
+            self->realp->route_label(g_state.route,
+                                     sizeof(g_state.route));
           pthread_mutex_unlock(&g_mu);
-          progress(NULL, e, i, ph, done, total);
+          // First ECU with no gateway yet = waking it (up to ~25 s
+          // of discovery rounds); say so instead of looking hung.
+          const bool waking = self->realp && done == 0 &&
+                              !self->realp->hsfz.connected() &&
+                              ph[0] == 'S';
+          progress(NULL, e, i, waking ? "Waking gateway" : ph, done,
+                   total);
         }
       } pub;
-      pub.work = &work;
+      pub.work = &work; pub.realp = g_sim ? NULL : &real;
       scan_batch(*g_transport, work, arg, &Pub::fn, &pub, &should_stop,
                  batch_size);
       pthread_mutex_lock(&g_mu);
       g_state.engine = work; g_state.batch = arg;
+      if (!g_sim) real.route_label(g_state.route, sizeof(g_state.route));
       if (work.batch_scanned(arg, batch_size) > 0)
         g_state.diag_available = true;
       pthread_mutex_unlock(&g_mu);
-      char toast[96];
-      snprintf(toast, sizeof(toast), "Batch %d done: %d faulted%s",
+      char toast[128];
+      snprintf(toast, sizeof(toast),
+               "Batch %d: %d faulted, %d no answer%s%s",
                arg + 1, work.batch_faulted(arg, batch_size),
-               work.single_dme() ? " - single DME" : "");
+               work.no_answer(),
+               work.single_dme() ? " - single DME" : "",
+               (!g_sim && real.used_bridge && !real.hsfz.validated)
+                   ? " - bridge only" : "");
       save_session(work, "scan-batch");
       finish_work(kBatch, g_cancel ? "Scan cancelled" : toast);
     } else if (cmd == kCmdScanOne) {
@@ -410,16 +510,26 @@ void* worker(void*) {
       // clear_faulted with a publishing progress trampoline.
       struct Pub {
         Engine* work;
+        CompositeTransport* realp;
         static void fn(void* ctx, const Engine& e, int i, const char* ph,
                        int done, int total) {
           Pub* self = static_cast<Pub*>(ctx);
           *self->work = e;
           pthread_mutex_lock(&g_mu); g_state.engine = e;
+          if (self->realp)
+            self->realp->route_label(g_state.route,
+                                     sizeof(g_state.route));
           pthread_mutex_unlock(&g_mu);
-          progress(NULL, e, i, ph, done, total);
+          // First ECU with no gateway yet = waking it (up to ~25 s
+          // of discovery rounds); say so instead of looking hung.
+          const bool waking = self->realp && done == 0 &&
+                              !self->realp->hsfz.connected() &&
+                              ph[0] == 'S';
+          progress(NULL, e, i, waking ? "Waking gateway" : ph, done,
+                   total);
         }
       } pub;
-      pub.work = &work;
+      pub.work = &work; pub.realp = g_sim ? NULL : &real;
       const ClearSummary s = clear_faulted(
           *g_transport, work, &Pub::fn, &pub, &should_stop,
           cmd == kCmdClearBatch ? arg : -1, batch_size);

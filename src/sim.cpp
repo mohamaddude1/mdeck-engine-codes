@@ -464,7 +464,8 @@ int main(int argc, char** argv) {
 
   // 12: batches list + 13: batch detail (after full scan).
   AppState bat; bat.init(); bat.diag_available = true;
-  snprintf(bat.route, sizeof(bat.route), "HSFZ direct - all 36 ECUs");
+  snprintf(bat.route, sizeof(bat.route),
+           "HSFZ gateway 169.254.21.3 - all 36 ECUs");
   MockTransport mock5; scan_all(mock5, bat.engine, NULL, NULL, NULL);
   bat.screen = kBatches;
   rc |= render(dir, "12-batches", bat, 0);
@@ -559,6 +560,27 @@ int main(int argc, char** argv) {
   }
 
   rc |= check_touch();
+
+  // 28: waking the gateway at scan start (v0.6.1 route honesty).
+  {
+    AppState wake; wake.init(); wake.diag_available = true;
+    wake.screen = kWorking; wake.working = true;
+    snprintf(wake.work_phase, sizeof(wake.work_phase), "Waking gateway");
+    snprintf(wake.route, sizeof(wake.route),
+             "Bridge only 12/36 - plug ENET into OBD");
+    wake.work_current = 0; wake.work_done = 0;
+    wake.work_batch = 1; wake.work_batch_total = 3;
+    wake.work_total = kEcuCount;
+    rc |= render(dir, "28-waking-gateway", wake, 0);
+    // 29: home on the bridge-only route: never claims all 36.
+    AppState fb; fb.init(); fb.diag_available = true;
+    snprintf(fb.route, sizeof(fb.route),
+             "Bridge only 12/36 - plug ENET into OBD");
+    snprintf(fb.toast, sizeof(fb.toast),
+             "Scan: 12/36 answered, 1 faulted, 24 no answer"
+             " - INCOMPLETE, bridge only");
+    rc |= render(dir, "29-home-bridge-only", fb, 0);
+  }
 
   // 9: diagnostics channel not granted.
   AppState dead; dead.init();

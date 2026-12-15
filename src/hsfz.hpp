@@ -40,9 +40,10 @@ inline size_t hsfz_build(uint8_t* out, size_t cap, uint16_t ctrl,
 }
 // Diagnostic frame to `ecu`. Returns total bytes, 0 if it does not fit.
 inline size_t hsfz_build_diag(uint8_t* out, size_t cap, uint8_t ecu,
-                              const uint8_t* uds, size_t n) {
+                              const uint8_t* uds, size_t n,
+                              uint8_t tester = kTester) {
   if (cap < 8 + n) return 0;
-  uint8_t head[2] = {kTester, ecu};
+  uint8_t head[2] = {tester, ecu};
   // payload = head + uds; build header then copy both parts.
   const size_t total = hsfz_build(out, cap, 0x0001, head, 2);
   if (!total) return 0;
@@ -55,8 +56,9 @@ inline size_t hsfz_build_diag(uint8_t* out, size_t cap, uint8_t ecu,
   return 6 + len;
 }
 // Alive-check answer: len 2, ctrl 0x0013, payload 00 F4.
-inline size_t hsfz_build_alive_reply(uint8_t* out, size_t cap) {
-  const uint8_t p[2] = {0x00, kTester};
+inline size_t hsfz_build_alive_reply(uint8_t* out, size_t cap,
+                                     uint8_t tester = kTester) {
+  const uint8_t p[2] = {0x00, tester};
   return hsfz_build(out, cap, 0x0013, p, 2);
 }
 // Vehicle-ident request (UDP 6811 discovery): 00 00 00 00 00 11.
@@ -85,14 +87,18 @@ inline int hsfz_parse(const uint8_t* buf, size_t n, HsfzFrame* f) {
   f->total = 6 + len;
   return 1;
 }
-// Gateway error ctrl -> DiagStatus. 0x0043 unknown destination reads
-// as "no answer" for that ECU, never "absent"; wrong tester / not
-// ready is busy; the rest is a route failure.
+// Gateway error ctrl -> DiagStatus. A gateway error frame proves the
+// gateway link itself is alive, so it must never read as kNoRoute:
+// that status means "link down" to the composite transport and one
+// unknown-destination ECU used to poison the whole scan into the
+// 12-ECU bridge fallback for 30 s (v0.6.0 bug). 0x0043 unknown
+// destination is that ECU's "no answer" (never "absent"); wrong
+// tester / not ready / anything else is busy for that ECU, and the
+// per-ECU retry pass asks again once the bus is awake.
 inline int hsfz_error_status(uint16_t ctrl) {
   switch (ctrl) {
-    case 0x0043: return kNoRoute;
-    case 0x0040: case 0x0045: return kBusy;
-    default: return kNoRoute;
+    case 0x0043: return kTimeout;
+    default: return kBusy;  // 0x0040 wrong tester, 0x0045 not ready, ...
   }
 }
 // Discovery reply: HSFZ ident frame whose payload text names the

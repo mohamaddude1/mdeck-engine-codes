@@ -110,7 +110,8 @@ for bad in ("runner", ":control", "+control", ":write", "+write",
     assert bad not in args, "forbidden in package.args: %s" % bad
 # Honest disclosure in the install text/properties.
 for need in ("all 36", "batches of 12", "direct HSFZ", "6801",
-             "tester F4", "ENET", "fallback covers 12 ECUs only",
+             "tester F4/F5/F1", "ENET", "fallback covers 12 of 36 only",
+             "INCOMPLETE", "wake rounds", "retry pass",
              "re-read", "No fault catalogue is bundled",
              "single-DME", "NOT FITTED"):
     assert need in args, "package.args must disclose: %s" % need

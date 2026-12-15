@@ -31,21 +31,23 @@ Car|2019 BMW M5 F90 pre-LCI
 --property
 ECUs|All 36 via HSFZ, batches of 12, DME mode Auto/Twin/Single
 --property
-Route|HSFZ TCP 6801 tester F4, bridge fallback 12 ECUs only
+Route|HSFZ TCP 6801 wake rounds, bridge fallback 12 of 36 only
 --text
 One app, all 36 ECUs, batches of 12: direct HSFZ to gateway
 --text
-(TCP 6801, tester F4). Scan 19 02 0C, clear 14 FF FF FF,
+(TCP 6801, tester F4/F5/F1). Scan 19 02 0C, clear 14 FF FF FF,
 --text
 re-read after every clear. HSFZ is not limited by bridge policy.
 --text
-Gateway may need ENET in OBD to wake. If no gateway answers,
+ENET in OBD may be needed to wake gateway: HSFZ wake rounds +
 --text
-bridge fallback covers 12 ECUs only: 01 10 21 22 codes-only,
+retry pass over silent ECUs. No gateway: bridge
+--text
+fallback covers 12 of 36 only, INCOMPLETE: 01 10 21 22 codes-only,
 --text
 12 13 18 19 29 40 5D 63 codes+clear. Confirm + speed 0, P/N.
 --text
-DME mode Auto detects single-DME: DME2 silent on repeated probes
+DME Auto: DME2 silent on repeated probes
 --text
 while DME1 answers = NOT FITTED - SINGLE DME, excluded from
 --text

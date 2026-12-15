@@ -40,7 +40,7 @@ struct AppState {
   bool have_summary;
   ClearSummary summary;
   int pending_clear;  // -2 none, -1 all, <=-10 batch, >=0 ECU index
-  char toast[96];
+  char toast[128];
   int dtc_ecu; int dtc_index; int saved_count;
   char freeze[160];
   int batch;            // Batches detail index
@@ -48,7 +48,7 @@ struct AppState {
   int work_batch_total; // batches at the current batch size
   Settings settings;    // Options, persisted to settings.json
   int options_return;   // screen Back from Options returns to
-  char route[64];       // "HSFZ all 36" / "Bridge fallback: 12 ECUs only" 
+  char route[72];       // honest route: validated HSFZ / bridge-only 12
   void init() {
     engine.init(); summary.init();
     screen = kHome; detail = 0; diag_available = false; working = false;
@@ -189,7 +189,12 @@ struct View {
                s.work_total);
       p.status = status;
       model.layout = cards::kLayoutWorking;
-      if (s.work_batch >= 1 && s.work_batch <= s.work_batch_total)
+      if (s.work_phase[0] == 'W' || s.work_phase[0] == 'R')
+        // "Waking gateway" / "Retrying": name the phase, a wake can
+        // take ~25 s and must not look like a hung scan.
+        snprintf(model.pill, sizeof(model.pill), "%s%s", s.work_phase,
+                 s.work_phase[0] == 'W' ? " - up to 25 s" : " silent ECUs");
+      else if (s.work_batch >= 1 && s.work_batch <= s.work_batch_total)
         snprintf(model.pill, sizeof(model.pill), "%s batch %d of %d",
                  clearing ? "Clearing" : "Scanning", s.work_batch,
                  s.work_batch_total);
@@ -388,7 +393,7 @@ struct View {
                     :"Generic decode only. Confirm service text.");
       snprintf(model.footer, sizeof(model.footer), "%s",
                kn&&kn->verified?"Verified text. Not a diagnosis."
-               :cat?"User-supplied text. Not a diagnosis."
+               :cat?"Catalogue text. Not a diagnosis."
                    :"Generic guidance - not a diagnosis.");
       add("Save snapshot", kActSaveSnapshot, 0, cards::kIconCheck, cards::kGood,
           "Save snapshot file");
@@ -398,7 +403,7 @@ struct View {
       // Info rows: title carries the text (detail layout shows titles).
       char row[96];
       snprintf(row,sizeof(row),"Causes: %s",
-               kn?kn->causes:cat&&cat->causes[0]?cat->causes:"Service test plan");
+               kn?kn->causes:cat&&cat->causes[0]?cat->causes:"ISTA test plan");
       add(row, kActNone, 0, cards::kIconAlert, cards::kWarn);
       snprintf(row,sizeof(row),"Drive: %s",kn?kn->drive:"Drive gently. Flashing MIL: reduce load.");
       add(row, kActNone, 0, cards::kIconCheck, cards::kInfo);
@@ -420,7 +425,7 @@ struct View {
         snprintf(model.note, sizeof(model.note), "Freeze: %s", fz);
       }
     } else if (s.screen == kSaved) {
-      p.title = "        SAVED LOGS"; p.status = "dtc_store.json";
+      p.title = "///M  SAVED LOGS"; p.status = "dtc_store.json";
       model.layout = cards::kLayoutHomeTiles;
       snprintf(model.pill, sizeof(model.pill), "%d saved", s.saved_count);
       model.pill_tone = cards::kInfo;
@@ -441,7 +446,7 @@ struct View {
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
           "Leave the app", "Exit");
     } else if (s.screen == kBatches) {
-      p.title = "        BATCHES";
+      p.title = "///M  BATCHES";
       snprintf(status, sizeof(status), "%d at a time",
                s.settings.batch_size);
       p.status = status;
@@ -489,7 +494,7 @@ struct View {
       const int b = s.batch < 0 ? 0 : (s.batch >= nb ? nb - 1 : s.batch);
       const int lo = batch_lo_for(b, bs);
       const int hi = batch_hi_for(b, bs, active_count());
-      snprintf(title, sizeof(title), "        BATCH %d OF %d", b + 1, nb);
+      snprintf(title, sizeof(title), "///M  BATCH %d OF %d", b + 1, nb);
       p.title = title;
       snprintf(status, sizeof(status), "%d ECUs", hi - lo);
       p.status = status;
@@ -542,7 +547,7 @@ struct View {
     } else if (s.screen == kOptions) {
       // Wheel scrolls, push changes the focused setting, Back returns,
       // Exit leaves the app. Values persist to settings.json at once.
-      p.title = "        OPTIONS";
+      p.title = "///M  OPTIONS";
       p.status = "Tap / wheel";
       model.layout = cards::kLayoutList;
       snprintf(model.headline, sizeof(model.headline), "Options");
@@ -576,7 +581,7 @@ struct View {
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
           NULL, "Exit", "leave app", cards::kBad);
     } else if (s.screen == kSummary) {
-      p.title = "        CLEAR RESULT";
+      p.title = "///M  CLEAR RESULT";
       p.status = "Checked again";
       model.layout = cards::kLayoutSummary;
       const ClearSummary& c = s.summary;
@@ -615,7 +620,7 @@ struct View {
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
           "Leave app", "Exit");
     } else {  // kHome
-      p.title = "        ENGINE CODES";
+      p.title = "///M  ENGINE CODES";
       if (MDECK_ECU_PART == 0) p.status = "F90 M5";
       else {
         snprintf(status, sizeof(status), "F90 M5 - part %d/5",

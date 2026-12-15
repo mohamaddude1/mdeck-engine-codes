@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # MDeck Engine Codes
 
-Version **0.6.0**. One native NBTFoundry SDK app that scans and clears
+Version **0.6.1**. One native NBTFoundry SDK app that scans and clears
 fault codes on all **36 ECUs** of a 2019 BMW M5 F90 pre-LCI
 (NBTevo_W20204I, 1440x540), in batches of 12 (12+12+12). Twin DME
 0x12 (right) / 0x13 (left) are always separate, KAFAS is 0x5D, BDC
@@ -169,3 +169,17 @@ noted above. The icon and header badge are original MDeck artwork
 (`release/ICON-LICENSE.md`); no BMW or NBTFoundry logos or trademarks
 are used. BMW, M5 and F90 are used descriptively to name the target
 car only.
+
+## v0.6.1 HSFZ wake / all-36 scan reliability
+
+From a car log where discovery was silent, no gateway candidate
+answered TCP, and the scan silently covered only the bridge 12
+(one failed attempt also blacked HSFZ out for 30 s): scans now run
+HSFZ wake rounds (discovery bursts, known gateway IPs incl. in-car
+160.48.199.16, tester F4/F5/F1 rotation), gateway error frames are
+per-ECU no-answer/busy instead of poisoning the scan into the
+fallback, silent/busy ECUs get a "Retrying" second pass, and the
+UI honestly reports the validated gateway or "Bridge only 12/36 -
+plug ENET into OBD" with an `X/36 answered ... INCOMPLETE` scan
+toast. Clear safety unchanged; no catalogue bundled. See
+`release/notes/0.6.1.md`.

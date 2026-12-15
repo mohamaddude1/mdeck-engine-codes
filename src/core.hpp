@@ -173,6 +173,13 @@ struct Engine {
   int no_answer() const {
     return count_state(kNoAnswer) + count_state(kClearNoAnswer);
   }
+  // ECUs that actually answered a codes read (clean/faulted/cleared/
+  // still). The scan summary reports this as X/36 so a partial route
+  // (bridge fallback, sleeping bus) can never look like a full scan.
+  int answered() const {
+    return count_state(kClean) + count_state(kFaulted) +
+           count_state(kCleared) + count_state(kStillFaulted);
+  }
   int batch_faulted(int batch, int batch_size = kBatchSize) const {
     int n = 0;
     for (int k = batch_lo_for(batch, batch_size);
@@ -266,8 +273,16 @@ inline void scan_one(Transport& t, Engine& e, int i) {
   uint8_t buf[512]; size_t size = 0; uint8_t nrc = 0;
   if (i != dme2_index()) {
     e.r[i].state = kScanning;
-    const int st = t.codes(kEcus[i].addr, kDtcMask, buf, sizeof(buf),
-                           &size, &nrc);
+    int st = kTimeout;
+    // NRC 0x21 busy-repeat-request / kBusy: the ECU is awake but
+    // occupied (gateway lease, another tester, waking bus). Ask
+    // again twice before recording anything; silence and real NRCs
+    // are recorded as-is (the scan retry pass re-asks silence once).
+    for (int a = 0; a < 3; ++a) {
+      size = 0; nrc = 0;
+      st = t.codes(kEcus[i].addr, kDtcMask, buf, sizeof(buf), &size, &nrc);
+      if (st != kBusy && !(st == kOk && nrc == 0x21)) break;
+    }
     apply_codes(e.r[i], st, buf, size, nrc, false);
     return;
   }
@@ -310,9 +325,38 @@ inline void scan_one(Transport& t, Engine& e, int i) {
     e.dme_layout = kDmeLayoutUnknown;  // stale verdict, this scan silent
 }
 
+// Second pass over the ECUs that stayed silent or busy in the first
+// pass. The first pass itself wakes the buses (gateway routing,
+// ignition-switched ECUs), so a unit that missed its first window
+// very often answers minutes later in the same scan; asking only
+// once was why scans came back with most ECUs "No answer". Refused /
+// error / NRC answers are not retried (that ECU did answer), and a
+// not-fitted DME2 is never re-probed. Progress phase "Retrying".
+inline void scan_retry_pass(Transport& t, Engine& e, int lo, int hi,
+                            ProgressFn progress, void* ctx,
+                            bool (*should_stop)(void*)) {
+  int total = 0;
+  for (int k = lo; k < hi; ++k) {
+    const uint8_t st = e.r[active_index(k)].state;
+    if (st == kNoAnswer || st == kBusyState) ++total;
+  }
+  int done = 0;
+  for (int k = lo; k < hi; ++k) {
+    const int i = active_index(k);
+    const uint8_t st = e.r[i].state;
+    if (st != kNoAnswer && st != kBusyState) continue;
+    if (should_stop && should_stop(ctx)) break;
+    if (progress) progress(ctx, e, i, "Retrying", done, total);
+    scan_one(t, e, i);
+    ++done;
+    if (progress) progress(ctx, e, i, "Retrying", done, total);
+  }
+}
+
 // Every active ECU (all 36 in the full build), registry order, asked every
-// scan (no learned skip). should_stop (may be NULL) is polled between ECUs;
-// returns ECUs done.
+// scan (no learned skip), then one retry pass over silent/busy ECUs.
+// should_stop (may be NULL) is polled between ECUs; returns ECUs done
+// in the first pass.
 inline int scan_all(Transport& t, Engine& e, ProgressFn progress, void* ctx,
                     bool (*should_stop)(void*)) {
   int done = 0;
@@ -324,11 +368,15 @@ inline int scan_all(Transport& t, Engine& e, ProgressFn progress, void* ctx,
     ++done;
     if (progress) progress(ctx, e, i, "Scanning", done, active_count());
   }
-  if (done == active_count()) e.scanned_once = true;
+  if (done == active_count()) {
+    scan_retry_pass(t, e, 0, active_count(), progress, ctx, should_stop);
+    e.scanned_once = true;
+  }
   return done;
 }
 
-// Scan one batch (12 by default). Returns ECUs done in the batch.
+// Scan one batch (12 by default) plus its retry pass. Returns ECUs
+// done in the batch first pass.
 inline int scan_batch(Transport& t, Engine& e, int batch,
                       ProgressFn progress, void* ctx,
                       bool (*should_stop)(void*),
@@ -344,6 +392,8 @@ inline int scan_batch(Transport& t, Engine& e, int batch,
     ++done;
     if (progress) progress(ctx, e, i, "Scanning", k + 1, active_count());
   }
+  if (done == hi - lo)
+    scan_retry_pass(t, e, lo, hi, progress, ctx, should_stop);
   return done;
 }
 

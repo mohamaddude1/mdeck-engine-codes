@@ -211,10 +211,15 @@ int main() {
   // Clean ECU, gateway-error ECU, silent ECU.
   CHECK(t.codes(0x18, 0x0C, out, sizeof(out), &size, &nrc) == kOk);
   CHECK(size == 0);
-  CHECK(t.codes(0x43, 0x0C, out, sizeof(out), &size, &nrc) == kNoRoute);
+  // Gateway error 0x0043 = that ECU no-answer, link stays up, and
+  // the next ECU answers on the SAME link (v0.6.0 returned kNoRoute
+  // and poisoned the scan into the bridge fallback).
+  CHECK(t.codes(0x43, 0x0C, out, sizeof(out), &size, &nrc) == kTimeout);
+  CHECK(t.connected());
+  CHECK(t.codes(0x18, 0x0C, out, sizeof(out), &size, &nrc) == kOk);
   const uint64_t t0 = hsfz_now_ms();
   CHECK(t.codes(0x44, 0x0C, out, sizeof(out), &size, &nrc) == kTimeout);
-  CHECK(hsfz_now_ms() - t0 >= 2000);  // waited the full timeout
+  CHECK(hsfz_now_ms() - t0 >= 3500);  // waited the full timeout
   // Timeout closed the link; next request reconnects to last_host
   // without re-discovery and answers normally (no stale reply).
   CHECK(!t.connected());
@@ -243,6 +248,38 @@ int main() {
   snprintf(dead.extra_host, sizeof(dead.extra_host), "127.0.0.1");
   dead.tcp_port = 9;  // discard port, nothing listening in test env
   CHECK(dead.codes(0x12, 0x0C, out, sizeof(out), &size, &nrc) == kNoRoute);
+
+  // Tester rotation: gateway refuses F4 (HSFZ 0x0040), accepts F5.
+  {
+    // Reuse the fake gateway: it answers any tester, so simulate
+    // refusal by checking the error mapping + builder tester byte.
+    CHECK(hsfz_error_status(0x0043) == kTimeout);
+    CHECK(hsfz_error_status(0x0040) == kBusy);
+    CHECK(hsfz_error_status(0x0045) == kBusy);
+    uint8_t buf[64]; const uint8_t uds[2] = {0x3E, 0x00};
+    const size_t n = hsfz_build_diag(buf, sizeof(buf), 0x10, uds, 2, 0xF5);
+    CHECK(n == 10 && buf[6] == 0xF5 && buf[7] == 0x10);
+  }
+  // Silent host is not kept as an unvalidated gateway when
+  // validation is required, and last_error says why.
+  {
+    HsfzTransport dead;
+    dead.discover = false;
+    dead.connect_ms = 300;
+    dead.wake_rounds = 1;
+    dead.budget_ms = 4000;
+    dead.require_validated = true;
+    snprintf(dead.extra_host, sizeof(dead.extra_host), "127.0.0.1");
+    dead.tcp_port = static_cast<uint16_t>(g_tcp_port);
+    // Fake gateway answers TP, so this validates; then close and
+    // confirm a dead port fails with a reason instead.
+    CHECK(dead.connect_gateway());
+    dead.close_link();
+    dead.tcp_port = 9;
+    dead.last_host[0] = 0;
+    CHECK(!dead.connect_gateway());
+    CHECK(dead.last_error[0] != 0);
+  }
 
   if (failures) { printf("%d FAILURES\n", failures); return 1; }
   printf("all HSFZ transport tests passed\n");

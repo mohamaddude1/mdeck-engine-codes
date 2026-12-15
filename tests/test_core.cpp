@@ -293,6 +293,44 @@ int main() {
     CHECK(!e15.single_dme());
   }
 
+  // v0.6.1 retry pass: an ECU silent on the first pass but awake
+  // on the second is read in the same scan (bus wake), and the
+  // answered count reports X/36 honestly.
+  {
+    struct Wakes : MockTransport {
+      int seen[256];
+      Wakes() { memset(seen, 0, sizeof(seen)); }
+      int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
+                size_t* size, uint8_t* nrc) {
+        if (ecu == 0x30 && ++seen[ecu] == 1) return kTimeout;
+        if (ecu == 0x43) return kTimeout;  // stays silent
+        return MockTransport::codes(ecu, mask, out, cap, size, nrc);
+      }
+    } m;
+    Engine e; e.init();
+    CHECK(scan_all(m, e, NULL, NULL, NULL) == 36);
+    CHECK(e.r[index_of(0x30)].state == kClean);   // retry pass read it
+    CHECK(m.seen[0x30] == 2);
+    CHECK(e.r[index_of(0x43)].state == kNoAnswer);
+    CHECK(e.answered() == 35);
+  }
+  // Busy NRC 0x21 is retried inside scan_one, not recorded as error.
+  {
+    struct Busy : MockTransport {
+      int n;
+      Busy() : n(0) {}
+      int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
+                size_t* size, uint8_t* nrc) {
+        if (ecu == 0x18 && ++n < 3) { *size = 0; *nrc = 0x21; return kOk; }
+        return MockTransport::codes(ecu, mask, out, cap, size, nrc);
+      }
+    } m;
+    Engine e; e.init();
+    scan_one(m, e, index_of(0x18));
+    CHECK(e.r[index_of(0x18)].state == kClean);
+    CHECK(m.n == 3);
+  }
+
   if (failures) { printf("%d FAILURES\n", failures); return 1; }
   printf("all clear-codes core tests passed\n");
   return 0;
