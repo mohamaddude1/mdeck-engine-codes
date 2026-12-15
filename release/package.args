@@ -1,0 +1,52 @@
+--app
+mdeck-engine-codes
+--compat
+nbt_6.5_armv7
+--bridge
+1.20
+--bridge-uses
+show,controller
+--bridge-optional
+diag,touch,car-data,status,live-settings
+--bridge-diag
+01:codes,10:codes,12:codes+clear,13:codes+clear,18:codes+clear,19:codes+clear,21:codes,22:codes,29:codes+clear,40:codes+clear,5d:codes+clear,63:codes+clear
+--bridge-cds
+driving.speedActual,driving.gear
+--setting
+batch_size|Batch size|12|6,9,12,18,36
+--setting
+auto_save|Auto-save snapshots|on|on,off
+--setting
+freeze_frame|Freeze frame|on|on,off
+--setting
+units|Units|metric|metric,imperial
+--icon
+release/icon.png
+--name
+MDeck Engine Codes
+--property
+Car|2019 BMW M5 F90 pre-LCI
+--property
+ECUs|All 36 via direct HSFZ, batches of 12 (twin DME 12/13)
+--property
+Route|HSFZ TCP 6801 tester F4, bridge fallback 12 ECUs only
+--text
+One app, all 36 ECUs in batches of 12 (12+12+12): direct HSFZ socket
+--text
+to the gateway (TCP 6801, tester F4). Scan 19 02 0C, clear 14 FF FF FF
+--text
+per batch, re-read after every clear. Direct HSFZ is not
+--text
+limited by the bridge diag policy, which cannot rotate. The gateway may
+--text
+need an ENET cable or adapter in OBD to wake. If no gateway answers,
+--text
+bridge fallback covers 12 ECUs only, labelled in the app: 01 10 21 22
+--text
+codes-only, 12 13 18 19 29 40 5D 63 codes+clear (signed policy above).
+--text
+Clearing needs confirm plus car-data speed 0, gear P or N.
+--text
+No fault catalogue is bundled: titles are generic decode plus a
+--text
+small verified table, unless you supply your own dtc-catalog.tsv.

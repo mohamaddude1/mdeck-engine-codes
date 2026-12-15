@@ -1,0 +1,22 @@
+--app
+mdeck-clear-codes-5
+--compat
+nbt_6.5_armv7
+--bridge
+1.20
+--bridge-uses
+show,controller
+--bridge-optional
+diag,touch
+--bridge-diag
+6d:read+codes+clear,6e:read+codes+clear,76:read+codes+clear,78:read+codes+clear
+--icon
+release/icon.png
+--name
+MDeck Engine Codes 5/5
+--property
+Car|2019 BMW M5 F90 pre-LCI
+--property
+ECUs|4 of 36 (part 5/5)
+--text
+Scan and clear fault codes, re-read after every clear. Part 5 of 5.

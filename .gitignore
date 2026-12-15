@@ -1,0 +1,17 @@
+# Build output is regenerated, not committed. Simulator renders in
+# screenshots/ are committed deliberately.
+build/
+*.nbt
+*.o
+*.a
+__pycache__/
+
+# User-supplied fault-title data is never part of this repo. The app
+# can read a dtc-catalog.tsv you provide yourself (see README); it
+# must not be committed, whatever its source.
+dtc-catalog.*
+**/dtc-catalog.*
+
+# Signing keys and local secrets
+*.pem
+*.key
