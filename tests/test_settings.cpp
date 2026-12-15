@@ -16,6 +16,13 @@ int main() {
   s.defaults();
   CHECK(s.batch_size == 12 && s.auto_save && s.freeze_frame);
   CHECK(s.units == kUnitsMetric);
+  CHECK(s.dme_mode == kDmeAuto);  // default: auto-detect single/twin
+  CHECK(next_dme_mode(kDmeAuto) == kDmeTwin);
+  CHECK(next_dme_mode(kDmeTwin) == kDmeSingle);
+  CHECK(next_dme_mode(kDmeSingle) == kDmeAuto);
+  CHECK(!strcmp(dme_mode_label(kDmeAuto), "Auto"));
+  CHECK(!strcmp(dme_mode_label(kDmeTwin), "Twin"));
+  CHECK(!strcmp(dme_mode_label(kDmeSingle), "Single"));
 
   // Push-to-cycle walks every size and wraps back to 6.
   CHECK(next_batch_size(6) == 9 && next_batch_size(9) == 12);
@@ -36,12 +43,15 @@ int main() {
   want.auto_save = false;
   want.freeze_frame = false;
   want.units = kUnitsImperial;
-  char text[192];
+  want.dme_mode = kDmeSingle;
+  char text[256];
   CHECK(serialize_settings(text, sizeof(text), want) > 0);
   Settings got;
   parse_settings(text, &got);
   CHECK(got.batch_size == 18 && !got.auto_save && !got.freeze_frame);
   CHECK(got.units == kUnitsImperial);
+  CHECK(got.dme_mode == kDmeSingle);
+  CHECK(strstr(text, "\"dme_mode\":\"single\"") != NULL);
 
   // Garbled / partial files keep safe defaults, never wedge.
   parse_settings("", &got);
@@ -53,6 +63,16 @@ int main() {
   CHECK(!got.auto_save && !got.freeze_frame);  // whitespace tolerant
   parse_settings(NULL, &got);
   CHECK(got.batch_size == 12);
+  // DME mode parse: twin/single only as the dme_mode value; old files
+  // without the field (pre-0.6.0) default to Auto.
+  parse_settings("{\"dme_mode\":\"twin\"}", &got);
+  CHECK(got.dme_mode == kDmeTwin);
+  parse_settings("{\"dme_mode\": \"single\"}", &got);
+  CHECK(got.dme_mode == kDmeSingle);
+  parse_settings("{\"dme_mode\":\"banana\"}", &got);
+  CHECK(got.dme_mode == kDmeAuto);
+  parse_settings("{\"batch_size\":12}", &got);
+  CHECK(got.dme_mode == kDmeAuto);
 
   // Persist to a real dir and load back; missing dir is a clean false.
   char dir[] = "/tmp/mdeck-settings-test-XXXXXX";
@@ -62,6 +82,7 @@ int main() {
   CHECK(load_settings(dir, &back));
   CHECK(back.batch_size == 18 && !back.auto_save && !back.freeze_frame);
   CHECK(back.units == kUnitsImperial);
+  CHECK(back.dme_mode == kDmeSingle);
   char path[512];
   snprintf(path, sizeof(path), "%s/settings.json", dir);
   unlink(path);
@@ -101,6 +122,14 @@ int main() {
   CHECK(apply_live_setting(&live, "units", "imperial"));
   CHECK(live.batch_size == 18 && !live.auto_save && !live.freeze_frame);
   CHECK(live.units == kUnitsImperial);
+  CHECK(apply_live_setting(&live, "dme_mode", "single"));
+  CHECK(live.dme_mode == kDmeSingle);
+  CHECK(apply_live_setting(&live, "dme_mode", "twin"));
+  CHECK(live.dme_mode == kDmeTwin);
+  CHECK(!apply_live_setting(&live, "dme_mode", "both"));
+  CHECK(live.dme_mode == kDmeTwin);
+  CHECK(apply_live_setting(&live, "dme_mode", "auto"));
+  CHECK(live.dme_mode == kDmeAuto);
   CHECK(!apply_live_setting(&live, "batch_size", "7"));
   CHECK(!apply_live_setting(&live, "auto_save", "yes"));
   CHECK(!apply_live_setting(&live, "nope", "on"));
@@ -122,6 +151,20 @@ int main() {
   CHECK(serialize_settings(text, sizeof(text), merged) > 0);
   parse_settings(text, &got);
   CHECK(!strcmp(got.live_fp, fp1));
+  // DME live fingerprint: Auto default keeps the pre-0.6.0 fingerprint
+  // (no one-time OPTIONS clobber on upgrade); Twin/Single differ, and
+  // returning to Auto differs from a stored Twin fingerprint.
+  Settings mgr; mgr.defaults();
+  char fp_auto[64], fp_twin[64], fp_old[64];
+  live_fingerprint(mgr, 31, fp_auto, sizeof(fp_auto));
+  live_fingerprint(mgr, 15, fp_old, sizeof(fp_old));
+  CHECK(!strcmp(fp_auto, fp_old));
+  mgr.dme_mode = kDmeTwin;
+  live_fingerprint(mgr, 31, fp_twin, sizeof(fp_twin));
+  CHECK(strcmp(fp_twin, fp_auto) != 0 && strstr(fp_twin, "d=twin"));
+  Settings merged2; merged2.defaults();
+  merge_live_settings(&merged2, mgr, 16);
+  CHECK(merged2.dme_mode == kDmeTwin && merged2.batch_size == 12);
 
   if (failures) { printf("%d FAILURES\n", failures); return 1; }
   printf("all engine-codes settings tests passed\n");

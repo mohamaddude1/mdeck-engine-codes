@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /* Editable Options settings for Engine Codes: scan batch size,
- * auto-save snapshots, freeze-frame capture and display units.
+ * auto-save snapshots, freeze-frame capture, display units and the
+ * DME mode (Auto/Twin/Single: powertrains with one DME vs twin).
  * Persisted as settings.json in the app data dir (lifecycle.data_dir()).
  * No SDK, no LVGL, C++11, no exceptions, bounded buffers, POD only
  * (nothing runs before main; call init()/defaults()). */
@@ -15,12 +16,19 @@ namespace mdeck {
 namespace clear {
 
 enum Units { kUnitsMetric = 0, kUnitsImperial = 1 };
+/* DME layout handling. Auto (default): DME2 0x13 is probed; repeated
+ * silence while DME1 0x12 answers means a single-DME powertrain and
+ * DME2 is marked NOT FITTED (see core.hpp scan_one). Twin: DME2 is
+ * expected, silence stays "No answer". Single: DME2 is not fitted,
+ * never probed. */
+enum DmeMode { kDmeAuto = 0, kDmeTwin = 1, kDmeSingle = 2 };
 
 struct Settings {
   int batch_size;      // ECUs per scan/clear batch (default 12)
   bool auto_save;      // snapshot after scan/clear without asking
   bool freeze_frame;   // request 19 04 when a code is opened
   int units;           // Units: freeze-frame values bar/C/km/h vs psi/F/mph
+  int dme_mode;        // DmeMode: Auto detect / Twin expected / Single
   /* Fingerprint of the manager live-settings snapshot last reconciled
    * ("" = never). Lets OPTIONS edits (settings.json) and phone/manager
    * edits (live-settings) coexist: manager values win only when the
@@ -31,11 +39,14 @@ struct Settings {
     auto_save = true;
     freeze_frame = true;
     units = kUnitsMetric;
+    dme_mode = kDmeAuto;
     live_fp[0] = 0;
   }
   void sanitize() {
     if (!valid_batch_size(batch_size)) batch_size = 12;
     if (units != kUnitsImperial) units = kUnitsMetric;
+    if (dme_mode != kDmeTwin && dme_mode != kDmeSingle)
+      dme_mode = kDmeAuto;
   }
   static bool valid_batch_size(int n) {
     // Divisors of 36 keep every batch full except possibly a split part.
@@ -70,18 +81,35 @@ inline const char* units_label(int units) {
 inline const char* units_detail(int units) {
   return units == kUnitsImperial ? "psi, F, mph" : "bar, C, km/h";
 }
+/* Push-to-cycle order for the Options DME MODE row. */
+inline int next_dme_mode(int mode) {
+  return mode == kDmeAuto ? kDmeTwin
+         : mode == kDmeTwin ? kDmeSingle : kDmeAuto;
+}
+inline const char* dme_mode_label(int mode) {
+  return mode == kDmeTwin ? "Twin" : mode == kDmeSingle ? "Single" : "Auto";
+}
+inline const char* dme_mode_detail(int mode) {
+  return mode == kDmeTwin ? "DME 12 + 13"
+         : mode == kDmeSingle ? "DME 12 only" : "detect DME2";
+}
+inline const char* dme_mode_value(int mode) {  // settings.json / live value
+  return mode == kDmeTwin ? "twin" : mode == kDmeSingle ? "single" : "auto";
+}
 
-/* {"batch_size":12,"auto_save":true,"freeze_frame":true,"units":"metric"} */
+/* {"batch_size":12,"auto_save":true,"freeze_frame":true,
+ *  "units":"metric","dme_mode":"auto"} */
 inline int serialize_settings(char* out, size_t cap, const Settings& s) {
   Settings v = s;
   v.sanitize();
   const int n = snprintf(
       out, cap,
       "{\"batch_size\":%d,\"auto_save\":%s,\"freeze_frame\":%s,"
-      "\"units\":\"%s\",\"live_fp\":\"%s\"}\n",
+      "\"units\":\"%s\",\"dme_mode\":\"%s\",\"live_fp\":\"%s\"}\n",
       v.batch_size, v.auto_save ? "true" : "false",
       v.freeze_frame ? "true" : "false",
-      v.units == kUnitsImperial ? "imperial" : "metric", v.live_fp);
+      v.units == kUnitsImperial ? "imperial" : "metric",
+      dme_mode_value(v.dme_mode), v.live_fp);
   return n > 0 && (size_t)n < cap ? n : -1;
 }
 
@@ -103,6 +131,14 @@ inline void parse_settings(const char* text, Settings* s) {
     s->freeze_frame = strncmp(p, "false", 5) != 0;
   }
   if (strstr(text, "\"imperial\"")) s->units = kUnitsImperial;
+  p = strstr(text, "\"dme_mode\"");
+  if (p && (p = strchr(p, ':')) != NULL) {
+    // Value only, so a stray "twin"/"single" elsewhere cannot flip it.
+    const char* q = strchr(p, '"');
+    if (q && strncmp(q + 1, "twin\"", 5) == 0) s->dme_mode = kDmeTwin;
+    else if (q && strncmp(q + 1, "single\"", 7) == 0)
+      s->dme_mode = kDmeSingle;
+  }
   p = strstr(text, "\"live_fp\"");
   if (p && (p = strchr(p, ':')) != NULL && (p = strchr(p, '"')) != NULL) {
     size_t w = 0;
@@ -221,7 +257,8 @@ inline void format_freeze_units(const char* metric, int units, char* out,
 
 /* Manager live-settings mirrors of OPTIONS (package.args --setting):
  * batch_size 6|9|12|18|36, auto_save on|off, freeze_frame on|off,
- * units metric|imperial. Unknown key/value is ignored (never wedges). */
+ * units metric|imperial, dme_mode auto|twin|single. Unknown
+ * key/value is ignored (never wedges). */
 inline bool apply_live_setting(Settings* s, const char* key,
                                const char* value) {
   if (!s || !key || !value) return false;
@@ -238,6 +275,11 @@ inline bool apply_live_setting(Settings* s, const char* key,
   } else if (!strcmp(key, "units")) {
     if (strcmp(value, "metric") && strcmp(value, "imperial")) return false;
     s->units = !strcmp(value, "imperial") ? kUnitsImperial : kUnitsMetric;
+  } else if (!strcmp(key, "dme_mode")) {
+    if (strcmp(value, "auto") && strcmp(value, "twin") &&
+        strcmp(value, "single")) return false;
+    s->dme_mode = !strcmp(value, "twin") ? kDmeTwin
+                  : !strcmp(value, "single") ? kDmeSingle : kDmeAuto;
   } else {
     return false;
   }
@@ -245,10 +287,14 @@ inline bool apply_live_setting(Settings* s, const char* key,
 }
 /* Canonical fingerprint of the manager-provided values (only keys the
  * manager actually supplied; `present` bitmask 1=batch 2=auto 4=freeze
- * 8=units), stored in settings.json as live_fp for reconciliation. */
+ * 8=units 16=dme_mode), stored in settings.json as live_fp for
+ * reconciliation. The dme suffix is appended only for a non-Auto
+ * manager value, so an upgrade (manager now also supplying the Auto
+ * default) keeps the old fingerprint and does not clobber OPTIONS
+ * edits once; Twin/Single, and a later return to Auto, still differ. */
 inline void live_fingerprint(const Settings& mgr, int present, char* out,
                              size_t cap) {
-  snprintf(out, cap, "b=%s;a=%s;f=%s;u=%s",
+  const int n = snprintf(out, cap, "b=%s;a=%s;f=%s;u=%s",
            present & 1 ? (mgr.batch_size == 6 ? "6" : mgr.batch_size == 9
                               ? "9" : mgr.batch_size == 18 ? "18"
                               : mgr.batch_size == 36 ? "36" : "12")
@@ -257,6 +303,10 @@ inline void live_fingerprint(const Settings& mgr, int present, char* out,
            present & 4 ? (mgr.freeze_frame ? "on" : "off") : "-",
            present & 8 ? (mgr.units == kUnitsImperial ? "imperial" : "metric")
                        : "-");
+  if ((present & 16) && mgr.dme_mode != kDmeAuto && n > 0 &&
+      (size_t)n < cap)
+    snprintf(out + n, cap - (size_t)n, ";d=%s",
+             dme_mode_value(mgr.dme_mode));
 }
 /* Merge manager values (present keys only) over `s`. */
 inline void merge_live_settings(Settings* s, const Settings& mgr,
@@ -265,6 +315,7 @@ inline void merge_live_settings(Settings* s, const Settings& mgr,
   if (present & 2) s->auto_save = mgr.auto_save;
   if (present & 4) s->freeze_frame = mgr.freeze_frame;
   if (present & 8) s->units = mgr.units;
+  if (present & 16) s->dme_mode = mgr.dme_mode;
   s->sanitize();
 }
 

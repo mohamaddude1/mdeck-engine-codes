@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # MDeck Engine Codes
 
-Version **0.5.9**. One native NBTFoundry SDK app that scans and clears
+Version **0.6.0**. One native NBTFoundry SDK app that scans and clears
 fault codes on all **36 ECUs** of a 2019 BMW M5 F90 pre-LCI
 (NBTevo_W20204I, 1440x540), in batches of 12 (12+12+12). Twin DME
 0x12 (right) / 0x13 (left) are always separate, KAFAS is 0x5D, BDC
-0x40, FLM 0x43/0x44. The exact registry is `src/ecus.hpp`, generated
+0x40, FLM 0x43/0x44. Powertrains with only one DME are handled by
+the DME MODE setting (below). The exact registry is `src/ecus.hpp`, generated
 by `tools/gen_ecus.py` and checked by `tools/check_registry.py`.
 
 **Status: car proof pending for this community build.** The scan/clear
@@ -18,7 +19,8 @@ otherwise.
 
 1. **Scan all 36 ECUs** — UDS `19 02 0C` per ECU on a worker thread,
    live progress, cancel between ECUs. Every ECU is asked every scan;
-   silence is "No answer", never "absent".
+   silence is "No answer", never "absent" — with one exception, the
+   DME2 rule under DME MODE below.
 2. **ECU list / detail** — state per ECU, stored codes with status
    byte, F187 part number on the detail screen.
 3. **DTC breakdown** — tap a code: hex breakdown, status pill
@@ -33,8 +35,35 @@ otherwise.
    faulted / No answer after clear (unknown); the summary shows all
    counts.
 5. **Options** — batch size 6/9/12/18/36 (default 12), auto-save,
-   freeze-frame on/off, metric/imperial units. Persisted to
-   `settings.json` and mirrored as manager live-settings.
+   freeze-frame on/off, metric/imperial units, and **DME MODE**
+   Auto/Twin/Single (default Auto). Persisted to `settings.json`
+   and mirrored as manager live-settings (`dme_mode`).
+
+## Single/twin DME (DME MODE)
+
+Some powertrains have one DME (0x12) and no DME2 (0x13); scanning
+them as a twin reports a permanent DME2 "No answer". DME MODE
+(Options, or the `dme_mode` live-setting) adapts:
+
+- **Auto** (default): DME2 is probed like every ECU. It is marked
+  **NOT FITTED - SINGLE DME** only when all of these hold in one
+  scan: DME1 (0x12) already answered with a successful codes read,
+  DME2 then stays silent (timeout/no-route) on **3 consecutive
+  probes**, and a confirmation re-read of DME1 still answers (so the
+  route is proven alive; DME1's stored result is not overwritten).
+  A not-fitted DME2 is excluded from fault and no-answer counts and
+  from clear-all/batch/per-ECU clear, and the single-DME state is
+  shown on Home, the ECU list/detail, the scan toast and saved
+  snapshots (`dme_layout`). If **both** DMEs are silent, or DME1
+  stops answering, the route is unproven: DME2 stays "No answer",
+  never single. Any DME2 answer (codes or an NRC) means twin.
+  Cost on a single-DME car: two extra DME2 probe timeouts plus the
+  DME1 confirmation read per scan that reaches DME2.
+- **Twin**: DME2 is expected. One probe; silence stays "No answer"
+  and counts as before.
+- **Single**: DME2 is marked not fitted immediately and never
+  probed (no timeout paid). Switching back to Auto/Twin forgets
+  the verdict and the next scan probes DME2 again.
 
 ## No fault catalogue is bundled
 
@@ -119,7 +148,7 @@ make qnx-split   # legacy split part binaries (see release/split/)
 make check       # test + qnx + kdMain/static-init checks
 make package-staging   # unsigned payload set + SHA256SUMS (not installable)
 make package MANAGER_DIR=../manager APP_KEY=/path/to/your-key.pem SEQ=1
-                 # signed build/mdeck-engine-codes-0.5.9-seq1.nbt
+                 # signed build/mdeck-engine-codes-0.6.0-seq1.nbt
 ```
 
 Overrides work the same way, e.g.

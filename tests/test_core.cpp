@@ -156,6 +156,143 @@ int main() {
     CHECK(batch_of_index(index_of(0x0D), 6) == 5);
     CHECK(batch_of_index(index_of(0x0D), 36) == 0);
   }
+  // --- Single/twin DME auto compatibility (v0.6.0) ---
+  // Auto + DME2 silent + DME1 answering: 3 DME2 probes, one DME1
+  // confirmation re-read, then NOT FITTED / single layout. Excluded
+  // from fault and no-answer counts and from clear-all/per-ECU clear.
+  {
+    MockTransport m; m.single_dme();
+    Engine e8; e8.init();
+    CHECK(e8.dme_mode == kDmeAuto && !e8.single_dme());
+    CHECK(scan_all(m, e8, NULL, NULL, NULL) == 36);
+    CHECK(e8.r[index_of(0x13)].state == kNotFitted);
+    CHECK(e8.single_dme());
+    CHECK(strcmp(e8.dme_layout_label(), "single") == 0);
+    char lbl[40];
+    CHECK(strcmp(state_label(e8.r[index_of(0x13)], lbl, sizeof(lbl)),
+                 "Not fitted") == 0);
+    CHECK(e8.faulted_ecus() == 3);        // 12, 40, 5D (no 13)
+    CHECK(e8.no_answer() == 1);           // only FLM 43
+    // Exactly 3 probes of 13, then the DME1 confirmation codes:12.
+    CHECK(strstr(m.log, "codes:13;codes:13;codes:13;codes:12;") != NULL);
+    CHECK(strstr(m.log, "codes:13;codes:13;codes:13;codes:13") == NULL);
+    // Clear-all never touches DME2; summary reports it not fitted.
+    m.log[0] = 0;
+    const ClearSummary ss = clear_faulted(m, e8, NULL, NULL, NULL);
+    CHECK(ss.attempted == 3 && ss.not_fitted == 1);
+    CHECK(strstr(m.log, "clear:13") == NULL);
+    CHECK(e8.r[index_of(0x13)].state == kNotFitted);
+    // Per-ECU clear and ident on DME2 send nothing.
+    m.log[0] = 0;
+    CHECK(clear_one(m, e8, index_of(0x13)) == kClearNotAttempted);
+    CHECK(!read_ident(m, e8, index_of(0x13)));
+    CHECK(m.log[0] == 0);
+    // Batch clear scope: DME2 is in batch 1 only.
+    Engine e8b; e8b.init();
+    MockTransport mb; mb.single_dme();
+    scan_batch(mb, e8b, 0, NULL, NULL, NULL);
+    CHECK(e8b.r[index_of(0x13)].state == kNotFitted);
+    CHECK(e8b.batch_faulted(0) == 2);     // 12 + 40
+    const ClearSummary sb1 = clear_faulted(mb, e8b, NULL, NULL, NULL, 1);
+    CHECK(sb1.not_fitted == 0);           // batch 2: DME2 not in scope
+  }
+  // Auto + both DMEs silent: route unproven, both stay No answer,
+  // no retries, no single verdict.
+  {
+    MockTransport m; m.single_dme();
+    m.script[0x12].scan_status = kTimeout;
+    m.script[0x12].reread_status = kTimeout;
+    Engine e9; e9.init();
+    scan_all(m, e9, NULL, NULL, NULL);
+    CHECK(e9.r[index_of(0x12)].state == kNoAnswer);
+    CHECK(e9.r[index_of(0x13)].state == kNoAnswer);
+    CHECK(!e9.single_dme());
+    CHECK(strcmp(e9.dme_layout_label(), "unknown") == 0);
+    CHECK(strstr(m.log, "codes:13;codes:13") == NULL);  // one probe
+  }
+  // Auto + DME2 answers (demo car): twin layout, normal fault counts.
+  {
+    MockTransport m; Engine e10; e10.init();
+    scan_all(m, e10, NULL, NULL, NULL);
+    CHECK(e10.dme_layout == kDmeLayoutTwin && !e10.single_dme());
+    CHECK(e10.r[index_of(0x13)].state == kFaulted);
+  }
+  // Twin mode forces DME2 expected: one probe, silence = No answer.
+  {
+    MockTransport m; m.single_dme();
+    Engine e11; e11.init(); apply_dme_mode(e11, kDmeTwin);
+    scan_all(m, e11, NULL, NULL, NULL);
+    CHECK(e11.r[index_of(0x13)].state == kNoAnswer);
+    CHECK(!e11.single_dme());
+    CHECK(strstr(m.log, "codes:13;codes:13") == NULL);
+    CHECK(e11.no_answer() == 2);          // 13 + FLM 43
+  }
+  // Single mode: DME2 marked at once, never probed (no timeout paid),
+  // even before any scan; leaving Single forgets the verdict.
+  {
+    MockTransport m;  // demo car: DME2 would answer if probed
+    Engine e12; e12.init(); apply_dme_mode(e12, kDmeSingle);
+    CHECK(e12.r[index_of(0x13)].state == kNotFitted);
+    CHECK(e12.single_dme());
+    scan_all(m, e12, NULL, NULL, NULL);
+    CHECK(strstr(m.log, "codes:13") == NULL);
+    CHECK(e12.faulted_ecus() == 3 && e12.no_answer() == 1);
+    apply_dme_mode(e12, kDmeAuto);
+    CHECK(e12.r[index_of(0x13)].state == kNotScanned);
+    CHECK(!e12.single_dme());
+    scan_one(m, e12, index_of(0x13));     // Auto probes again: twin
+    CHECK(e12.r[index_of(0x13)].state == kFaulted);
+    CHECK(e12.dme_layout == kDmeLayoutTwin);
+  }
+  // Auto retry then answer: DME2 silent twice, answers on probe 3.
+  {
+    struct Flaky : MockTransport {
+      int dme2_calls;
+      Flaky() : dme2_calls(0) {}
+      int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
+                size_t* size, uint8_t* nrc) {
+        if (ecu == 0x13 && ++dme2_calls <= 2) {
+          note("codes", ecu); *size = 0; *nrc = 0; return kTimeout;
+        }
+        return MockTransport::codes(ecu, mask, out, cap, size, nrc);
+      }
+    } m;
+    Engine e13; e13.init();
+    scan_all(m, e13, NULL, NULL, NULL);
+    CHECK(m.dme2_calls == 3);
+    CHECK(e13.r[index_of(0x13)].state == kFaulted);
+    CHECK(e13.dme_layout == kDmeLayoutTwin);
+  }
+  // Auto, DME2 silent but DME1 confirmation re-read also silent
+  // (route died): unknown, DME2 stays No answer, DME1 result kept.
+  {
+    struct Dies : MockTransport {
+      int dme1_calls;
+      Dies() : dme1_calls(0) { single_dme(); }
+      int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
+                size_t* size, uint8_t* nrc) {
+        if (ecu == 0x12 && ++dme1_calls > 1) {
+          note("codes", ecu); *size = 0; *nrc = 0; return kNoRoute;
+        }
+        return MockTransport::codes(ecu, mask, out, cap, size, nrc);
+      }
+    } m;
+    Engine e14; e14.init();
+    scan_all(m, e14, NULL, NULL, NULL);
+    CHECK(e14.r[index_of(0x13)].state == kNoAnswer);
+    CHECK(!e14.single_dme());
+    CHECK(e14.r[index_of(0x12)].state == kFaulted);  // not overwritten
+    CHECK(e14.r[index_of(0x12)].code_count == 3);
+  }
+  // DME2 alone before DME1 ever answered: no verdict, one probe.
+  {
+    MockTransport m; m.single_dme();
+    Engine e15; e15.init();
+    scan_one(m, e15, index_of(0x13));
+    CHECK(e15.r[index_of(0x13)].state == kNoAnswer);
+    CHECK(!e15.single_dme());
+  }
+
   if (failures) { printf("%d FAILURES\n", failures); return 1; }
   printf("all clear-codes core tests passed\n");
   return 0;

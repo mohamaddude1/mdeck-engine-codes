@@ -266,8 +266,10 @@ inline const CatalogEntry* catalog_lookup(uint8_t ecu, const uint8_t c[3]) {
 inline int serialize_session(char* out,size_t cap,const Engine& e,
     const char* iso_time,long odo_km,const char* phase) {
   int n=snprintf(out,cap,"{\"time\":\"%s\",\"phase\":\"%s\",\"odo_km\":%ld,"
-    "\"faulted_ecus\":%d,\"faulted_codes\":%d,\"dtcs\":[",
-    iso_time?iso_time:"",phase?phase:"scan",odo_km,e.faulted_ecus(),e.faulted_codes());
+    "\"faulted_ecus\":%d,\"faulted_codes\":%d,"
+    "\"dme_mode\":\"%s\",\"dme_layout\":\"%s\",\"dtcs\":[",
+    iso_time?iso_time:"",phase?phase:"scan",odo_km,e.faulted_ecus(),e.faulted_codes(),
+    dme_mode_value(e.dme_mode),e.dme_layout_label());
   bool first=true;
   for(int k=0;k<active_count();++k){int i=active_index(k);const Result&r=e.r[i];
     for(int c=0;c<r.stored;++c){const KnownDtc*kn=known_dtc(r.codes[c]);

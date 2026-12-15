@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-/* MDeck Engine Codes v0.5.9 - ONE native QNX package, all 36 ECUs.
+/* MDeck Engine Codes v0.6.0 - ONE native QNX package, all 36 ECUs.
  * Primary route: direct HSFZ TCP socket to the gateway as tester F4
  * (src/hsfz_transport.hpp), which has no bridge diag policy cap.
  * Fallback when no gateway answers (gateway Ethernet may be off with
@@ -301,6 +301,9 @@ void* worker(void*) {
     pthread_mutex_lock(&g_mu);
     work = g_state.engine;
     batch_size = g_state.settings.batch_size;
+    // DME MODE snapshot for this command: Single marks DME2 not
+    // fitted before any probe; Auto/Twin probe it in scan_one.
+    apply_dme_mode(work, g_state.settings.dme_mode);
     g_state.working = cmd != kCmdIdent && cmd != kCmdSnapshot &&
                       cmd != kCmdSave;
     if (g_state.working) g_state.screen = kWorking;
@@ -338,8 +341,10 @@ void* worker(void*) {
       pthread_mutex_lock(&g_mu); g_state.engine = work;
       pthread_mutex_unlock(&g_mu);
       char toast[96];
-      snprintf(toast, sizeof(toast), "Scan done: %d faulted, %d no answer",
-               work.faulted_ecus(), work.no_answer());
+      snprintf(toast, sizeof(toast),
+               "Scan done: %d faulted, %d no answer%s",
+               work.faulted_ecus(), work.no_answer(),
+               work.single_dme() ? " - single DME" : "");
       if (work.faulted_ecus() + work.count_state(kClean) > 0) {
         pthread_mutex_lock(&g_mu); g_state.diag_available = true;
         pthread_mutex_unlock(&g_mu);
@@ -368,8 +373,9 @@ void* worker(void*) {
         g_state.diag_available = true;
       pthread_mutex_unlock(&g_mu);
       char toast[96];
-      snprintf(toast, sizeof(toast), "Batch %d done: %d faulted",
-               arg + 1, work.batch_faulted(arg, batch_size));
+      snprintf(toast, sizeof(toast), "Batch %d done: %d faulted%s",
+               arg + 1, work.batch_faulted(arg, batch_size),
+               work.single_dme() ? " - single DME" : "");
       save_session(work, "scan-batch");
       finish_work(kBatch, g_cancel ? "Scan cancelled" : toast);
     } else if (cmd == kCmdScanOne) {
@@ -396,7 +402,9 @@ void* worker(void*) {
           o == kClearNotParked ? "Nothing cleared" :
           o == kClearRefused ? "Clear refused by policy" :
           o == kClearBusy ? "Gateway busy - try again" :
-          o == kClearNrc ? "ECU refused the clear" : "Clear failed";
+          o == kClearNrc ? "ECU refused the clear" :
+          o == kClearNotAttempted ? "DME2 not fitted - single DME" :
+          "Clear failed";
       finish_work(kDetail, toast);
     } else if (cmd == kCmdClearAll || cmd == kCmdClearBatch) {
       // clear_faulted with a publishing progress trampoline.
@@ -476,9 +484,13 @@ void apply_setting(int act) {
       next.units = next.units == kUnitsImperial ? kUnitsMetric
                                                 : kUnitsImperial;
       break;
+    case kActSetDmeMode:
+      next.dme_mode = next_dme_mode(next.dme_mode);
+      break;
     default: break;
   }
   g_state.settings = next;
+  apply_dme_mode(g_state.engine, next.dme_mode);
   pthread_mutex_unlock(&g_mu);
   const bool ok = save_settings(g_data_dir, next);
   char what[64];
@@ -494,6 +506,10 @@ void apply_setting(int act) {
       snprintf(what, sizeof(what), "Freeze-frame: %s",
                next.freeze_frame ? "On" : "Off");
       break;
+    case kActSetDmeMode:
+      snprintf(what, sizeof(what), "DME mode: %s",
+               dme_mode_label(next.dme_mode));
+      break;
     default:
       snprintf(what, sizeof(what), "Units: %s", units_label(next.units));
       break;
@@ -503,9 +519,11 @@ void apply_setting(int act) {
            ok ? "saved" : "not saved, no data folder");
   pthread_mutex_unlock(&g_mu);
   nbt::app::log_info(
-      "engine-codes options batch=%d auto-save=%d freeze=%d units=%s %s",
+      "engine-codes options batch=%d auto-save=%d freeze=%d units=%s "
+      "dme-mode=%s %s",
       next.batch_size, next.auto_save, next.freeze_frame,
-      units_label(next.units), ok ? "saved" : "SAVE FAILED");
+      units_label(next.units), dme_mode_value(next.dme_mode),
+      ok ? "saved" : "SAVE FAILED");
 }
 /* MENU key exit: the SDK Nav maps BACK/OPTION/wheel but not MENU
  * (ui/nav.cpp), so observe raw controller events like MStrobe does.
@@ -525,7 +543,7 @@ int manager_settings(const nbt::app::Lifecycle& lc, Settings* mgr) {
   mgr->defaults();
   static const struct { const char* key; int bit; } kKeys[] = {
       {"batch_size", 1}, {"auto_save", 2},
-      {"freeze_frame", 4}, {"units", 8}};
+      {"freeze_frame", 4}, {"units", 8}, {"dme_mode", 16}};
   int present = 0;
   for (size_t i = 0; i < sizeof(kKeys) / sizeof(kKeys[0]); ++i) {
     const char* v = lc.settings().get(kKeys[i].key);
@@ -553,6 +571,7 @@ void reconcile_live_settings(const nbt::app::Lifecycle& lc,
   const bool changed = strcmp(fp, g_state.settings.live_fp) != 0;
   if (live_change || changed) {
     merge_live_settings(&g_state.settings, mgr, present);
+    apply_dme_mode(g_state.engine, g_state.settings.dme_mode);
     snprintf(g_state.settings.live_fp,
              sizeof(g_state.settings.live_fp), "%s", fp);
     if (live_change)
@@ -565,10 +584,10 @@ void reconcile_live_settings(const nbt::app::Lifecycle& lc,
     save_settings(g_data_dir, now);
     nbt::app::log_info(
         "engine-codes live-settings %s batch=%d auto-save=%d "
-        "freeze=%d units=%s",
+        "freeze=%d units=%s dme-mode=%s",
         live_change ? "applied (live)" : "applied (changed)",
         now.batch_size, now.auto_save, now.freeze_frame,
-        units_label(now.units));
+        units_label(now.units), dme_mode_value(now.dme_mode));
   } else {
     nbt::app::log_info(
         "engine-codes live-settings unchanged; OPTIONS values kept");
@@ -613,11 +632,14 @@ int main(int argc, char** argv) {
   snprintf(g_data_dir,sizeof(g_data_dir),"%s",lifecycle.data_dir());
   g_state.saved_count = count_saved(g_data_dir);
   load_settings(g_data_dir, &g_state.settings);
+  apply_dme_mode(g_state.engine, g_state.settings.dme_mode);
   nbt::app::log_info(
-      "engine-codes options batch=%d auto-save=%d freeze=%d units=%s",
+      "engine-codes options batch=%d auto-save=%d freeze=%d units=%s "
+      "dme-mode=%s",
       g_state.settings.batch_size, g_state.settings.auto_save,
       g_state.settings.freeze_frame,
-      units_label(g_state.settings.units));
+      units_label(g_state.settings.units),
+      dme_mode_value(g_state.settings.dme_mode));
   reconcile_live_settings(lifecycle, false);
   const int catalog_n =
       load_catalog_dirs(lifecycle.assets_dir(), g_data_dir);
@@ -791,11 +813,21 @@ int main(int argc, char** argv) {
               pthread_mutex_lock(&g_mu);
               g_state.detail = arg; g_state.screen = kDetail;
               pthread_mutex_unlock(&g_mu);
-              if (!snap.engine.r[arg].ident[0]) start_cmd(kCmdIdent, arg);
+              if (!snap.engine.r[arg].ident[0] &&
+                  snap.engine.r[arg].state != kNotFitted)
+                start_cmd(kCmdIdent, arg);
               break;
             case kActClearOne:
-              pthread_mutex_lock(&g_mu); g_state.pending_clear = arg;
-              pthread_mutex_unlock(&g_mu);
+              if (snap.engine.r[arg].state == kNotFitted) {
+                pthread_mutex_lock(&g_mu);
+                snprintf(g_state.toast, sizeof(g_state.toast),
+                         "DME2 not fitted - single DME");
+                pthread_mutex_unlock(&g_mu);
+                toast_until = now + 2500;
+              } else {
+                pthread_mutex_lock(&g_mu); g_state.pending_clear = arg;
+                pthread_mutex_unlock(&g_mu);
+              }
               break;
             case kActRescanOne: start_cmd(kCmdScanOne, arg); break;
             case kActCancelWork: g_cancel = true; break;
@@ -841,6 +873,7 @@ int main(int argc, char** argv) {
             case kActSetAutoSave:
             case kActSetFreeze:
             case kActSetUnits:
+            case kActSetDmeMode:
               apply_setting(act);
               toast_until = now + 2500;
               break;

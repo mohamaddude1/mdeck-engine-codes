@@ -25,7 +25,7 @@ enum ItemAction {
   kActClearOne, kActRescanOne, kActBack, kActHome, kActCancelWork,
   kActDtc, kActSaved, kActSaveSnapshot, kActBatches, kActBatch,
   kActScanBatch, kActClearBatch, kActOptions, kActSetBatch,
-  kActSetAutoSave, kActSetFreeze, kActSetUnits, kActExit
+  kActSetAutoSave, kActSetFreeze, kActSetUnits, kActSetDmeMode, kActExit
 };
 
 struct AppState {
@@ -76,6 +76,7 @@ inline int state_tone(const Result& r) {
     case kFaulted: case kStillFaulted: return cards::kBad;
     case kNoAnswer: case kClearNoAnswer: case kBusyState:
       return cards::kWarn;
+    case kNotFitted: return cards::kNeutral;  // absent by design
     default: return cards::kNeutral;
   }
 }
@@ -214,6 +215,9 @@ struct View {
       stat_num(1, e.count_state(kClean) + e.count_state(kCleared), "Clean",
                cards::kGood);
       stat_num(2, e.no_answer(), "No answer", cards::kWarn);
+      if (e.single_dme())
+        snprintf(model.note, sizeof(model.note),
+                 "So far - single DME (DME2 not fitted)");
       snprintf(model.footer, sizeof(model.footer),
                "Cancel stops between ECUs. A clear already sent is "
                "always checked again.");
@@ -227,12 +231,17 @@ struct View {
       snprintf(model.headline, sizeof(model.headline), "%d ECUs",
                active_count());
       if (e.faulted_ecus() > 0) {
-        snprintf(model.pill, sizeof(model.pill), "%d with faults",
-                 e.faulted_ecus());
+        snprintf(model.pill, sizeof(model.pill), "%d with faults%s",
+                 e.faulted_ecus(),
+                 e.single_dme() ? " - single DME" : "");
         model.pill_tone = cards::kWarn;
       } else if (scanned) {
-        snprintf(model.pill, sizeof(model.pill), "All clear");
+        snprintf(model.pill, sizeof(model.pill), "All clear%s",
+                 e.single_dme() ? " - single DME" : "");
         model.pill_tone = cards::kGood;
+      } else if (e.single_dme()) {
+        snprintf(model.pill, sizeof(model.pill), "Single DME");
+        model.pill_tone = cards::kInfo;
       } else {
         snprintf(model.pill, sizeof(model.pill), "Not scanned yet");
         model.pill_tone = cards::kNeutral;
@@ -262,7 +271,15 @@ struct View {
       snprintf(model.pill, sizeof(model.pill), "%s", v);
       model.pill_tone = state_tone(r);
       const bool faulted = r.state == kFaulted || r.state == kStillFaulted;
-      if (faulted) {
+      if (r.state == kNotFitted) {
+        // Pill is hero-card width ("NOT FITTED - SINGLE DME" would
+        // ellipsize); headline + info tile carry the full wording.
+        snprintf(model.pill, sizeof(model.pill), "SINGLE DME");
+        model.pill_tone = cards::kNeutral;
+        model.hero_icon = cards::kIconCheck;
+        model.hero_icon_tone = cards::kNeutral;
+        snprintf(model.headline, sizeof(model.headline), "Not fitted");
+      } else if (faulted) {
         snprintf(model.big, sizeof(model.big), "%d", r.code_count);
         model.big_tone = cards::kBad;
         snprintf(model.headline, sizeof(model.headline), "fault code%s",
@@ -284,7 +301,10 @@ struct View {
       else
         snprintf(model.sub, sizeof(model.sub), "%s - address %02X",
                  kEcus[i].sgdb, kEcus[i].addr);
-      if (r.state == kNoAnswer || r.state == kClearNoAnswer)
+      if (r.state == kNotFitted)
+        snprintf(model.footer, sizeof(model.footer),
+                 "Single DME: no DME2 on this car.");
+      else if (r.state == kNoAnswer || r.state == kClearNoAnswer)
         snprintf(model.footer, sizeof(model.footer),
                  "No answer is not missing. Check power, re-scan.");
       else
@@ -300,6 +320,12 @@ struct View {
       add("Re-scan", kActRescanOne, i, cards::kIconRescan, cards::kInfo,
           "Ask this ECU again");
       model.action_count = model.tile_count;
+      if (r.state == kNotFitted)
+        // Info tile in the code area (not an action): replaces the
+        // misleading "No fault codes stored" empty panel.
+        add("NOT FITTED", kActNone, 0, cards::kIconBolt,
+            cards::kNeutral,
+            "Single DME. Excluded from clears.");
       for (int c = 0; c < r.stored; ++c) {
         char t[96], cv[48];
         snprintf(t, sizeof(t), "%02X%02X%02X", r.codes[c][0],
@@ -326,10 +352,13 @@ struct View {
         add(t, kActNone, 0, cards::kIconNone, cards::kNeutral, NULL,
             "not shown");
       }
-      snprintf(model.note, sizeof(model.note),
-               s.settings.freeze_frame
-                   ? "Tap a code for breakdown, causes and freeze-frame."
-                   : "Tap a code for breakdown and causes.");
+      snprintf(model.note, sizeof(model.note), "%s",
+               r.state == kNotFitted
+                   ? "DME mode is in Options (Auto / Twin / Single)."
+                   : s.settings.freeze_frame
+                         ? "Tap a code for breakdown, causes and "
+                           "freeze-frame."
+                         : "Tap a code for breakdown and causes.");
     } else if (s.screen == kDtc) {
       const int i = s.dtc_ecu; const Result& r = e.r[i];
       const int c = s.dtc_index < r.stored ? s.dtc_index : 0;
@@ -535,6 +564,13 @@ struct View {
       add("Units", kActSetUnits, 0, cards::kIconList, cards::kInfo,
           NULL, units_label(s.settings.units),
           units_detail(s.settings.units), cards::kInfo);
+      add("DME mode", kActSetDmeMode, 0, cards::kIconBolt,
+          s.settings.dme_mode == kDmeAuto ? cards::kInfo
+                                          : cards::kWarn,
+          NULL, dme_mode_label(s.settings.dme_mode),
+          dme_mode_detail(s.settings.dme_mode),
+          s.settings.dme_mode == kDmeAuto ? cards::kInfo
+                                          : cards::kWarn);
       add("Done", kActBack, 0, cards::kIconBack, cards::kNeutral,
           NULL, "Back", "go back", cards::kNeutral);
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
@@ -549,8 +585,11 @@ struct View {
       snprintf(model.big, sizeof(model.big), "%d", c.verified);
       model.big_tone = cards::kGood;
       snprintf(model.headline, sizeof(model.headline), "ECUs cleared");
-      snprintf(model.sub, sizeof(model.sub),
-               "Every clear was re-read.");
+      snprintf(model.sub, sizeof(model.sub), "%s",
+               c.not_fitted
+                   ? "Every clear was re-read. DME2 not fitted "
+                     "(single DME), not cleared."
+                   : "Every clear was re-read.");
       struct { int v; const char* label; int tone; } cc[4] = {
           {c.still, "Still faulted", cards::kBad},
           {c.no_answer, "No answer after clear", cards::kWarn},
@@ -599,8 +638,13 @@ struct View {
         model.hero_icon = cards::kIconScan;
         model.hero_icon_tone = cards::kInfo;
         snprintf(model.headline, sizeof(model.headline), "Ready to scan");
-        snprintf(model.sub, sizeof(model.sub),
-                 "Check every ECU for fault codes.");
+        snprintf(model.sub, sizeof(model.sub), "%s",
+                 s.settings.dme_mode == kDmeSingle
+                     ? "Single DME: DME2 not fitted, not probed."
+                     : s.settings.dme_mode == kDmeTwin
+                           ? "Twin DME: DME2 expected to answer."
+                           : "Check every ECU for fault codes. "
+                             "DME mode: Auto.");
       } else if (e.faulted_ecus() > 0) {
         snprintf(model.pill, sizeof(model.pill), "Faults found");
         model.pill_tone = cards::kWarn;
@@ -609,22 +653,28 @@ struct View {
         snprintf(model.headline, sizeof(model.headline),
                  "codes in %d ECU%s", e.faulted_ecus(),
                  e.faulted_ecus() == 1 ? "" : "s");
-        snprintf(model.sub, sizeof(model.sub),
-                 "Every clear is re-read.");
+        snprintf(model.sub, sizeof(model.sub), "%s",
+                 e.single_dme()
+                     ? "Single DME - DME2 not fitted. "
+                       "Every clear is re-read."
+                     : "Every clear is re-read.");
         stat_num(0, e.count_state(kClean), "Clean", cards::kGood);
         stat_num(1, e.count_state(kCleared), "Cleared", cards::kGood);
-        stat_num(2, e.no_answer(), "No answer", cards::kWarn);
+        stat_num(2, e.no_answer(), "Silent", cards::kWarn);
       } else {
         snprintf(model.pill, sizeof(model.pill), "All clear");
         model.pill_tone = cards::kGood;
         snprintf(model.big, sizeof(model.big), "0");
         model.big_tone = cards::kGood;
         snprintf(model.headline, sizeof(model.headline), "fault codes");
-        snprintf(model.sub, sizeof(model.sub),
-                 "Nothing stored in the ECUs that answered.");
+        snprintf(model.sub, sizeof(model.sub), "%s",
+                 e.single_dme()
+                     ? "Single DME - DME2 not fitted. Nothing "
+                       "stored in the ECUs that answered."
+                     : "Nothing stored in the ECUs that answered.");
         stat_num(0, e.count_state(kClean), "Clean", cards::kGood);
         stat_num(1, e.count_state(kCleared), "Cleared", cards::kGood);
-        stat_num(2, e.no_answer(), "No answer", cards::kWarn);
+        stat_num(2, e.no_answer(), "Silent", cards::kWarn);
       }
       part_footer(&s);
       char sv[40], fv[48], cv[48];
@@ -658,7 +708,7 @@ struct View {
       char ov[48];
       snprintf(ov, sizeof(ov), "batch %d", s.settings.batch_size);
       add("Options", kActOptions, 0, cards::kIconManual, cards::kInfo,
-          "Batch, save, freeze, units", ov);
+          "Batch, DME mode, units", ov);
       // Direct touch/wheel exit on Home (Back and MENU also leave).
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
           "Leave the app", "Exit");

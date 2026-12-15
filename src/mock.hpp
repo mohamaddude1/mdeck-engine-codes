@@ -35,6 +35,11 @@ struct MockTransport : Transport {
     const size_t used = strlen(log);
     snprintf(log + used, sizeof(log) - used, "%s:%02X;", what, ecu);
   }
+  /* Single-DME powertrain: DME2 0x13 never answers, DME1 does. */
+  void single_dme() {
+    script[0x13].scan_status = kTimeout;
+    script[0x13].reread_status = kTimeout;
+  }
   void demo() {
     script[0x12].codes_before = 3; script[0x12].codes_after = 0;
     script[0x13].codes_before = 1; script[0x13].codes_after = 1;

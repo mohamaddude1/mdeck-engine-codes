@@ -81,8 +81,19 @@ enum EcuState {
   kRefusedState, kBusyState, kErrorState,
   kCleared,        // clear sent, re-read shows 0 codes (verified)
   kStillFaulted,   // clear attempted, re-read still shows codes
-  kClearNoAnswer   // clear attempted, re-read got no answer: unknown
+  kClearNoAnswer,  // clear attempted, re-read got no answer: unknown
+  kNotFitted       // DME2 on a single-DME powertrain: not a fault,
+                   // excluded from fault/no-answer counts and clears
 };
+/* Detected/forced DME layout for this session. Unknown until DME2
+ * answers (Twin) or the single-DME rule fires / Single mode is set. */
+enum DmeLayout {
+  kDmeLayoutUnknown = 0, kDmeLayoutTwin = 1, kDmeLayoutSingle = 2
+};
+/* Auto rule: DME2 gets this many codes probes in one scan before it
+ * may be called not fitted (1 + retries), and only while DME1 is
+ * proven answering on the same route (see scan_one). */
+static const int kDme2ProbeAttempts = 3;
 enum ClearOutcome {
   kClearNone = 0, kClearVerified, kClearStill, kClearUnknownNoAnswer,
   kClearNotParked, kClearRefused, kClearBusy, kClearNrc, kClearError,
@@ -107,12 +118,39 @@ struct Result {
   }
 };
 
+inline int ecu_index_of(uint8_t addr) {
+  for (int i = 0; i < kEcuCount; ++i)
+    if (kEcus[i].addr == addr) return i;
+  return -1;
+}
+inline int dme1_index() { return ecu_index_of(0x12); }
+inline int dme2_index() { return ecu_index_of(0x13); }
+/* A successful codes read: this ECU is fitted and the route to it
+ * works. Refused/busy/error prove neither. */
+inline bool result_answered(const Result& r) {
+  return r.state == kClean || r.state == kFaulted ||
+         r.state == kCleared || r.state == kStillFaulted;
+}
+
 struct Engine {
   Result r[kEcuCount];
   bool scanned_once;
+  int dme_mode;    // DmeMode snapshot the scans run under
+  int dme_layout;  // DmeLayout: detected (Auto) or forced layout
   void init() {
     for (int i = 0; i < kEcuCount; ++i) r[i].reset();
     scanned_once = false;
+    dme_mode = kDmeAuto;
+    dme_layout = kDmeLayoutUnknown;
+  }
+  bool single_dme() const {
+    const int i = dme2_index();
+    if (i < 0 || batch_position_of_index(i) < 0) return false;
+    return dme_layout == kDmeLayoutSingle || r[i].state == kNotFitted;
+  }
+  const char* dme_layout_label() const {
+    return single_dme() ? "single"
+           : dme_layout == kDmeLayoutTwin ? "twin" : "unknown";
   }
   int count_state(int s) const {
     int n = 0;
@@ -192,12 +230,84 @@ inline void apply_codes(Result& r, int status, const uint8_t* buf,
   }
 }
 
+inline void mark_dme2_not_fitted(Engine& e) {
+  const int i = dme2_index();
+  if (i < 0) return;
+  Result& r = e.r[i];
+  r.state = kNotFitted;
+  r.clear_outcome = kClearNone;
+  r.nrc = 0; r.code_count = -1; r.stored = 0; r.truncated = false;
+  e.dme_layout = kDmeLayoutSingle;
+}
+
+/* Apply the Options DME MODE to the session. Single marks DME2 not
+ * fitted at once (no probe, no timeout paid). Leaving Single for
+ * Auto/Twin forgets that verdict: DME2 is not-scanned again and the
+ * next scan probes it. An Auto-detected single layout survives
+ * re-applying Auto (it is re-proven or overturned by the next scan,
+ * which always probes DME2 in Auto). */
+inline void apply_dme_mode(Engine& e, int mode) {
+  if (mode != kDmeTwin && mode != kDmeSingle) mode = kDmeAuto;
+  const int i = dme2_index();
+  e.dme_mode = mode;
+  if (mode == kDmeSingle) {
+    mark_dme2_not_fitted(e);
+  } else {
+    if (i >= 0 && e.r[i].state == kNotFitted) {
+      e.r[i].reset();
+      e.dme_layout = kDmeLayoutUnknown;
+    }
+    if (mode == kDmeTwin && e.dme_layout == kDmeLayoutSingle)
+      e.dme_layout = kDmeLayoutUnknown;
+  }
+}
+
 inline void scan_one(Transport& t, Engine& e, int i) {
   uint8_t buf[512]; size_t size = 0; uint8_t nrc = 0;
+  if (i != dme2_index()) {
+    e.r[i].state = kScanning;
+    const int st = t.codes(kEcus[i].addr, kDtcMask, buf, sizeof(buf),
+                           &size, &nrc);
+    apply_codes(e.r[i], st, buf, size, nrc, false);
+    return;
+  }
+  /* DME2 0x13, the second DME that single-DME powertrains lack.
+   * Single mode: never probed. Twin mode: one probe, silence stays
+   * "No answer". Auto: silence is only "not fitted" when it is
+   * repeated (kDme2ProbeAttempts probes, all timeout/no-route)
+   * while DME1 is proven answering on this route, confirmed by a
+   * DME1 re-read after the last silent probe (into a scratch
+   * buffer: DME1's stored result is never overwritten by it). If
+   * DME1 never answered, or stops answering, the route is unproven
+   * and DME2 stays "No answer" - both DMEs silent is unknown,
+   * never single. Any real DME2 answer (codes or an NRC) is twin. */
+  if (e.dme_mode == kDmeSingle) { mark_dme2_not_fitted(e); return; }
+  const int d1 = dme1_index();
+  const bool dme1_answered = d1 >= 0 && result_answered(e.r[d1]);
+  const int attempts = e.dme_mode == kDmeAuto && dme1_answered
+                           ? kDme2ProbeAttempts : 1;
   e.r[i].state = kScanning;
-  const int st = t.codes(kEcus[i].addr, kDtcMask, buf, sizeof(buf), &size,
-                         &nrc);
+  int st = kTimeout;
+  for (int a = 0; a < attempts; ++a) {
+    size = 0; nrc = 0;
+    st = t.codes(kEcus[i].addr, kDtcMask, buf, sizeof(buf), &size, &nrc);
+    if (st != kTimeout && st != kNoRoute) break;  // something answered
+  }
+  if ((st == kTimeout || st == kNoRoute) && attempts > 1) {
+    uint8_t cbuf[512]; size_t csize = 0; uint8_t cnrc = 0;
+    const int cst = t.codes(kEcus[d1].addr, kDtcMask, cbuf,
+                            sizeof(cbuf), &csize, &cnrc);
+    if (cst == kOk && cnrc == 0 && csize % 4 == 0) {
+      e.r[i].last_status = static_cast<uint8_t>(st);
+      mark_dme2_not_fitted(e);
+      return;
+    }
+    // Route died with DME2 silent: unknown, fall through to no-answer.
+  }
   apply_codes(e.r[i], st, buf, size, nrc, false);
+  if (st == kOk) e.dme_layout = kDmeLayoutTwin;  // codes or NRC: fitted
+  else if (e.dme_layout == kDmeLayoutSingle)
+    e.dme_layout = kDmeLayoutUnknown;  // stale verdict, this scan silent
 }
 
 // Every active ECU (all 36 in the full build), registry order, asked every
@@ -241,6 +351,10 @@ inline int scan_batch(Transport& t, Engine& e, int batch,
 // and classify cleared / still faulted / no answer from that re-read.
 inline ClearOutcome clear_one(Transport& t, Engine& e, int i) {
   Result& r = e.r[i];
+  if (r.state == kNotFitted) {  // single DME: nothing to clear, no probe
+    r.clear_outcome = kClearNotAttempted;
+    return kClearNotAttempted;
+  }
   uint8_t nrc = 0;
   const int st = t.clear(kEcus[i].addr, &nrc);
   ClearOutcome outcome;
@@ -277,7 +391,7 @@ inline ClearOutcome clear_one(Transport& t, Engine& e, int i) {
 
 struct ClearSummary {
   int attempted, verified, still, no_answer, not_parked, refused, busy,
-      nrc, error, not_attempted;
+      nrc, error, not_attempted, not_fitted;
   void init() { memset(this, 0, sizeof(*this)); }
 };
 
@@ -297,6 +411,15 @@ inline ClearSummary clear_faulted(Transport& t, Engine& e,
       list[n++] = i;
   }
   ClearSummary s; s.init();
+  // A not-fitted DME2 in scope is reported, never attempted/counted
+  // as a fault or a no-answer.
+  {
+    const int d2 = dme2_index();
+    if (d2 >= 0 && batch_position_of_index(d2) >= 0 &&
+        e.r[d2].state == kNotFitted &&
+        (batch < 0 || batch_of_index(d2, batch_size) == batch))
+      s.not_fitted = 1;
+  }
   bool abort = false;
   for (int k = 0; k < n; ++k) {
     const int i = list[k];
@@ -327,6 +450,7 @@ inline ClearSummary clear_faulted(Transport& t, Engine& e,
 
 // F187 part number for the detail page; printable ASCII only.
 inline bool read_ident(Transport& t, Engine& e, int i) {
+  if (e.r[i].state == kNotFitted) return false;  // never probe DME2
   uint8_t buf[64]; size_t size = 0; uint8_t nrc = 0;
   const int st = t.read(kEcus[i].addr, 0xF187, buf, sizeof(buf), &size, &nrc);
   if (st != kOk || nrc != 0 || size == 0) return false;
@@ -351,6 +475,7 @@ inline const char* state_label(const Result& r, char* buf, size_t cap) {
     case kStillFaulted: snprintf(buf, cap, "Still %d code%s", r.code_count,
                                  r.code_count == 1 ? "" : "s"); break;
     case kClearNoAnswer: snprintf(buf, cap, "No answer after clear"); break;
+    case kNotFitted: snprintf(buf, cap, "Not fitted"); break;
     default:
       if (r.nrc) snprintf(buf, cap, "Error NRC %02X", r.nrc);
       else snprintf(buf, cap, "Error");

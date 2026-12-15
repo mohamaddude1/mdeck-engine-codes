@@ -150,8 +150,8 @@ int check_touch(AppState& lst, AppState& opt, AppState& home) {
       g_view.actions[a.index] != kActSetBatch) {
     printf("FAIL touch-options tap\n"); rc = 1;
   }
-  // Tap Exit in Options and on Home -> kActExit.
-  if (tap_slot(opt, 5, &a) || g_view.actions[a.index] != kActExit) {
+  // Tap Exit in Options (row 6, after DME mode) and on Home.
+  if (tap_slot(opt, 6, &a) || g_view.actions[a.index] != kActExit) {
     printf("FAIL touch-options exit\n"); rc = 1;
   }
   if (tap_slot(home, 5, &a) || a.kind != nbt::ui::Action::kChoose ||
@@ -496,7 +496,7 @@ int main(int argc, char** argv) {
   rc |= render(dir, "18-ecu-list-scroll", lst, 20);
   rc |= render(dir, "19-ecu-list-end", lst, 35);
   // 20: Options with Exit focused (wheel reached the last row).
-  rc |= render(dir, "20-options-exit", opt, 5);
+  rc |= render(dir, "20-options-exit", opt, 6);
   // 21: Home with the Exit tile focused (touch/wheel exit).
   {
     AppState home; home.init(); home.diag_available = true;
@@ -513,6 +513,37 @@ int main(int argc, char** argv) {
     cat.screen = kDtc; cat.dtc_ecu = 9; cat.dtc_index = 0;
     rc |= render(dir, "22-dtc-generic", cat, 0);
   }
+  // 23-27: single-DME powertrain (Auto detection: DME1 answers, DME2
+  // silent through its probes -> NOT FITTED - SINGLE DME).
+  {
+    MockTransport smock; smock.single_dme();
+    AppState single; single.init(); single.diag_available = true;
+    scan_all(smock, single.engine, NULL, NULL, NULL);
+    printf("single-dme scan: faulted %d no-answer %d layout %s\n",
+           single.engine.faulted_ecus(), single.engine.no_answer(),
+           single.engine.dme_layout_label());
+    single.screen = kHome;
+    rc |= render(dir, "23-home-single-dme", single, 0);
+    single.screen = kList;
+    rc |= render(dir, "24-ecu-list-single-dme", single, 1);
+    single.screen = kDetail; single.detail = 1;  // DME2 0x13
+    rc |= render(dir, "25-detail-dme2-not-fitted", single, 0);
+    // Mid-scan working screen on the single-DME car.
+    MockTransport smock2; smock2.single_dme();
+    AppState sscan; sscan.init(); sscan.diag_available = true;
+    for (int i = 0; i < 14; ++i) scan_one(smock2, sscan.engine, i);
+    sscan.screen = kWorking; sscan.working = true;
+    snprintf(sscan.work_phase, sizeof(sscan.work_phase), "Scanning");
+    sscan.work_current = 14; sscan.work_done = 14;
+    sscan.work_batch = 2; sscan.work_batch_total = 3;
+    sscan.work_total = kEcuCount;
+    rc |= render(dir, "26-scanning-single-dme", sscan, 0);
+    // Options with DME MODE focused, set to Single.
+    AppState sopt; sopt.init(); sopt.diag_available = true;
+    sopt.screen = kOptions; sopt.settings.dme_mode = kDmeSingle;
+    snprintf(sopt.toast, sizeof(sopt.toast), "DME mode: Single - saved");
+    rc |= render(dir, "27-options-dme-mode", sopt, 4);
+  }
   // Wheel regression on the real renderer, no invalidate between turns:
   // list 0->1->11->12->20->35 (window slides), home 0->1->2, options.
   {
@@ -522,8 +553,8 @@ int main(int argc, char** argv) {
     const size_t hseq[] = {0, 1, 2, 3, 4, 5, 6, 0};
     rc |= render_focus_seq(home, hseq, 8, "wheel-home");
     rc |= check_touch(lst, opt, home);
-    const size_t oseq[] = {0, 1, 2, 3, 4, 5, 0};
-    rc |= render_focus_seq(opt, oseq, 7, "wheel-options");
+    const size_t oseq[] = {0, 1, 2, 3, 4, 5, 6, 0};
+    rc |= render_focus_seq(opt, oseq, 8, "wheel-options");
     rc |= check_window();
   }
 

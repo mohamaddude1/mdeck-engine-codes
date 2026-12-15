@@ -20,6 +20,8 @@ auto_save|Auto-save snapshots|on|on,off
 freeze_frame|Freeze frame|on|on,off
 --setting
 units|Units|metric|metric,imperial
+--setting
+dme_mode|DME mode|auto|auto,twin,single
 --icon
 release/icon.png
 --name
@@ -27,26 +29,28 @@ MDeck Engine Codes
 --property
 Car|2019 BMW M5 F90 pre-LCI
 --property
-ECUs|All 36 via direct HSFZ, batches of 12 (twin DME 12/13)
+ECUs|All 36 via HSFZ, batches of 12, DME mode Auto/Twin/Single
 --property
 Route|HSFZ TCP 6801 tester F4, bridge fallback 12 ECUs only
 --text
-One app, all 36 ECUs in batches of 12 (12+12+12): direct HSFZ socket
+One app, all 36 ECUs, batches of 12: direct HSFZ to gateway
 --text
-to the gateway (TCP 6801, tester F4). Scan 19 02 0C, clear 14 FF FF FF
+(TCP 6801, tester F4). Scan 19 02 0C, clear 14 FF FF FF,
 --text
-per batch, re-read after every clear. Direct HSFZ is not
+re-read after every clear. HSFZ is not limited by bridge policy.
 --text
-limited by the bridge diag policy, which cannot rotate. The gateway may
+Gateway may need ENET in OBD to wake. If no gateway answers,
 --text
-need an ENET cable or adapter in OBD to wake. If no gateway answers,
+bridge fallback covers 12 ECUs only: 01 10 21 22 codes-only,
 --text
-bridge fallback covers 12 ECUs only, labelled in the app: 01 10 21 22
+12 13 18 19 29 40 5D 63 codes+clear. Confirm + speed 0, P/N.
 --text
-codes-only, 12 13 18 19 29 40 5D 63 codes+clear (signed policy above).
+DME mode Auto detects single-DME: DME2 silent on repeated probes
 --text
-Clearing needs confirm plus car-data speed 0, gear P or N.
+while DME1 answers = NOT FITTED - SINGLE DME, excluded from
 --text
-No fault catalogue is bundled: titles are generic decode plus a
+faults/clears. Twin/Single force it.
 --text
-small verified table, unless you supply your own dtc-catalog.tsv.
+No fault catalogue is bundled: generic decode, small verified
+--text
+table, or your own dtc-catalog.tsv.

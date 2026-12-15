@@ -102,6 +102,7 @@ assert settings == [
     "auto_save|Auto-save snapshots|on|on,off",
     "freeze_frame|Freeze frame|on|on,off",
     "units|Units|metric|metric,imperial",
+    "dme_mode|DME mode|auto|auto,twin,single",
 ], settings
 assert "show" in value("--bridge-uses").split(",")
 for bad in ("runner", ":control", "+control", ":write", "+write",
@@ -110,7 +111,8 @@ for bad in ("runner", ":control", "+control", ":write", "+write",
 # Honest disclosure in the install text/properties.
 for need in ("all 36", "batches of 12", "direct HSFZ", "6801",
              "tester F4", "ENET", "fallback covers 12 ECUs only",
-             "re-read", "No fault catalogue is bundled"):
+             "re-read", "No fault catalogue is bundled",
+             "single-DME", "NOT FITTED"):
     assert need in args, "package.args must disclose: %s" % need
 texts = [lines[i + 1] for i, l in enumerate(lines) if l == "--text"]
 assert len(texts) <= 20 and all(len(t) <= 120 for t in texts)
