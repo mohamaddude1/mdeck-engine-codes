@@ -15,6 +15,16 @@ the direct-HSFZ route in particular has not yet been proven from the
 head unit in the car (see the ENET note below). Nothing here claims
 otherwise.
 
+## Screenshots
+
+Simulator renders (1440x540):
+
+| ![Home](screenshots/01-home.png) | ![Scanning](screenshots/02-scanning.png) |
+|---|---|
+| *Home — scan and clear entry points* | *Scanning — live progress across all ECUs* |
+| ![ECU list](screenshots/03-ecu-list.png) | ![Options](screenshots/14-options.png) |
+| *ECU list — per-ECU fault state* | *Options — batch size, units and DME mode* |
+
 ## What it does
 
 1. **Scan all 36 ECUs** — UDS `19 02 0C` per ECU on a worker thread,
