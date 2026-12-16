@@ -5,13 +5,12 @@ release/package.args drift from the 36-ECU registry table below
 (2019 F90 pre-LCI, NBTevo_W20204I; twin DME 0x12/0x13 separate,
 KAFAS 0x5D). Self-contained: no files outside this repo are read.
 
-Single package (mdeck-engine-codes): all 36 ECUs are reached by
-direct HSFZ in the app itself, so the signed bridge-diag policy is
-only the fallback subset (12 ECUs, 155 chars, inside the manager
-12-rule/160-char cap). The package text must disclose the
-direct-HSFZ all-36 route, the ENET requirement, the 12-ECU fallback
-and that no fault catalogue is bundled. No
-runner/control/write/routine/drive capabilities."""
+Bridge-only (v0.6.2): the signed bridge-diag policy is the only
+diagnostic route, covering 12 ECUs (155 chars, inside the manager
+12-rule/160-char cap). The package text must disclose the 12-of-36
+coverage, codes-only ECUs, the fail-closed parked gate and that no
+fault catalogue is bundled. No direct-network route may exist in
+src/, and no runner/control/write/routine/drive capabilities."""
 import os, re
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,24 +108,30 @@ for bad in ("runner", ":control", "+control", ":write", "+write",
             ":routine", "+routine", "+drive", "--assets", "Catalogue|"):
     assert bad not in args, "forbidden in package.args: %s" % bad
 # Honest disclosure in the install text/properties.
-for need in ("all 36", "batches of 12", "direct HSFZ", "6801",
-             "tester F4/F5/F1", "ENET", "fallback covers 12 of 36 only",
-             "INCOMPLETE", "wake rounds", "retry pass",
-             "re-read", "No fault catalogue is bundled",
-             "single-DME", "NOT FITTED"):
+for need in ("Bridge-only: 12 of 36", "codes-only", "codes+clear",
+             "re-read after every clear", "fresh speed 0",
+             "fail-closed", "No fault catalogue is bundled",
+             "NOT FITTED - SINGLE DME"):
     assert need in args, "package.args must disclose: %s" % need
+for bad in ("HSFZ", "6801", "ENET", "all 36 ECUs"):
+    assert bad not in args, "package.args must not claim: %s" % bad
 texts = [lines[i + 1] for i, l in enumerate(lines) if l == "--text"]
 assert len(texts) <= 20 and all(len(t) <= 120 for t in texts)
 assert len(args.encode()) < 2048, "manifest budget"
-# HSFZ route constants in source match the disclosed route.
-hsfz = open(os.path.join(APP, "src", "hsfz_transport.hpp")).read()
-for need in ("192.168.16.105", "169.254.16.117", "169.254.21.3",
-             "connect_gateway", "0x0012"):
-    assert need in hsfz, "hsfz_transport missing %s" % need
-main = open(os.path.join(APP, "src", "main.cpp")).read()
+# No direct-network route in source; subset + fail-closed gate exact.
+import glob
+src = "".join(open(f).read() for f in glob.glob(
+    os.path.join(APP, "src", "*.hpp")) + glob.glob(
+    os.path.join(APP, "src", "*.cpp")))
+for bad in ("6801", "6811", "socket(", "AF_INET", "hsfz", "HSFZ"):
+    assert bad not in src, "direct-network route in src: %s" % bad
+core = open(os.path.join(APP, "src", "core.hpp")).read()
 for ecu in SUBSET:
-    assert "0x%02X" % ecu in main, "bridge subset drift in main.cpp"
+    assert "0x%02X" % ecu in core, "bridge subset drift in core.hpp"
+assert "clear_allowed" in core and "speed == 0" in core
+main = open(os.path.join(APP, "src", "main.cpp")).read()
+assert "parked_ok(NULL)" in main and "kNotParked" in main
 print("registry exact 36 ECUs; single package mdeck-engine-codes, "
-      "direct HSFZ all-36 batches of 12, bridge fallback 12 ECUs (%d chars), "
-      "car-data parked gate, no bundled catalogue, package.args %d bytes"
+      "bridge-only 12 of 36 ECUs (%d chars), "
+      "fail-closed parked gate, no bundled catalogue, package.args %d bytes"
       % (len(policy), len(args.encode())))

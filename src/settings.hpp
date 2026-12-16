@@ -49,7 +49,7 @@ struct Settings {
       dme_mode = kDmeAuto;
   }
   static bool valid_batch_size(int n) {
-    // Divisors of 36 keep every batch full except possibly a split part.
+    // Editable batch sizes; 12 covered ECUs = one batch at 12+.
     return n == 6 || n == 9 || n == 12 || n == 18 || n == 36;
   }
 };

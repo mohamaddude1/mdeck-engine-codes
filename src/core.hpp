@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ecus.hpp"
 #include "settings.hpp"
@@ -24,28 +25,36 @@ enum DiagStatus {
 static const uint8_t kDtcMask = 0x0C;
 static const int kMaxCodesStored = 32;
 
-// Manager policy limit today: at most 12 diag rules and 160 policy chars
-// per signed package (bridge 1.20 for >8 rules), so at most 8 ECUs at
-// read+codes+clear. The full build (part 0) covers all 36 ECUs and needs
-// that limit raised; parts 1-5 are installable today, each one ascending
-// slice of the registry (release/split/package-N.args, -DMDECK_ECU_PART=N).
-#ifndef MDECK_ECU_PART
-#define MDECK_ECU_PART 0
-#endif
-inline int active_count() {
-  return MDECK_ECU_PART == 0 ? kEcuCount : (MDECK_ECU_PART < 5 ? 8 : 4);
+// Bridge-only (v0.6.2): the signed bridge diag policy caps at 12
+// rules / 160 chars, so this package covers exactly the 12 ECUs in
+// its policy -- 8 codes+clear, 4 codes-only -- out of the 36-ECU
+// car registry in ecus.hpp. There is no direct-network route around
+// the policy in this build; ECUs outside the subset are never asked.
+static const uint8_t kBridgeAddrs[] = {0x12, 0x13, 0x18, 0x19, 0x29,
+                                       0x10, 0x40, 0x01, 0x63, 0x5D,
+                                       0x22, 0x21};  // registry order
+static const uint8_t kBridgeClearAddrs[] = {0x12, 0x13, 0x18, 0x19,
+                                            0x29, 0x40, 0x5D, 0x63};
+inline bool bridge_covers(uint8_t ecu) {
+  for (size_t i = 0; i < sizeof(kBridgeAddrs); ++i)
+    if (kBridgeAddrs[i] == ecu) return true;
+  return false;
 }
-inline int active_index(int k) {  // k in [0, active_count())
-  return MDECK_ECU_PART == 0 ? k
-                             : kEcusByAddr[(MDECK_ECU_PART - 1) * 8 + k];
+inline bool bridge_can_clear(uint8_t ecu) {
+  for (size_t i = 0; i < sizeof(kBridgeClearAddrs); ++i)
+    if (kBridgeClearAddrs[i] == ecu) return true;
+  return false;
 }
-// Batches of 12 by default: 12+12+12 = 36 (registry order). Scan and
-// clear run batch by batch with batch progress; a batch can also be
-// scanned or cleared on its own from the Batches screen. The size is
-// editable in Options (Settings::batch_size, default 12); every batch
-// helper takes it, defaulting to 12 so existing callers are unchanged.
+inline int active_count() { return (int)sizeof(kBridgeAddrs); }
+inline int active_index(int k) {  // registry index of subset entry k
+  for (int i = 0; i < kEcuCount; ++i)
+    if (kEcus[i].addr == kBridgeAddrs[k]) return i;
+  return 0;
+}
+// Batches: the 12 covered ECUs are one batch at the default size 12;
+// smaller editable sizes split them, larger sizes stay one batch.
 static const int kBatchSize = 12;
-static const int kBatchCount = 3;  // at the default size
+static const int kBatchCount = 1;  // at the default size
 inline int batch_of_position(int k, int batch_size = kBatchSize) {
   return k / (batch_size > 0 ? batch_size : kBatchSize);
 }
@@ -58,7 +67,6 @@ inline int batch_of_index(int index, int batch_size = kBatchSize) {
   const int k = batch_position_of_index(index);
   return k < 0 ? -1 : batch_of_position(k, batch_size);
 }
-
 struct Transport {
   virtual ~Transport() {}
   // 19 02 mask: out = 4 bytes per code (3-byte code + status byte).
@@ -175,7 +183,7 @@ struct Engine {
   }
   // ECUs that actually answered a codes read (clean/faulted/cleared/
   // still). The scan summary reports this as X/36 so a partial route
-  // (bridge fallback, sleeping bus) can never look like a full scan.
+  // (sleeping bus) can never look like a full scan of the subset.
   int answered() const {
     return count_state(kClean) + count_state(kFaulted) +
            count_state(kCleared) + count_state(kStillFaulted);
@@ -353,7 +361,7 @@ inline void scan_retry_pass(Transport& t, Engine& e, int lo, int hi,
   }
 }
 
-// Every active ECU (all 36 in the full build), registry order, asked every
+// Every covered ECU (the 12-ECU bridge subset), registry order, asked every
 // scan (no learned skip), then one retry pass over silent/busy ECUs.
 // should_stop (may be NULL) is polled between ECUs; returns ECUs done
 // in the first pass.
@@ -532,6 +540,59 @@ inline const char* state_label(const Result& r, char* buf, size_t cap) {
       break;
   }
   return buf;
+}
+
+/* Parked gate from bridge car-data (driving.speedActual /
+ * driving.gear): speed {"speedActual":%hu}, 65535 = unavailable;
+ * gear {"gear":%d} 1=N 2=R 3=P 5..12 = 1..8. FAIL-CLOSED: a clear
+ * is allowed only on a fresh reading (taken at clear time, never
+ * cached) that positively shows speed 0 AND gear P or N. Unknown,
+ * unavailable or missing speed/gear blocks the clear, as does any
+ * known movement. */
+struct Parked {
+  bool speed_known; double speed;
+  bool gear_known; int gear;  // -2 P, -1 R, 0 N, 1..8
+  void init() { speed_known = false; speed = 0; gear_known = false; gear = 0; }
+  bool known_moving() const {
+    return (speed_known && speed > 0) ||
+           (gear_known && gear != -2 && gear != 0);
+  }
+  bool clear_allowed() const {
+    return speed_known && speed == 0 && gear_known &&
+           (gear == -2 || gear == 0);
+  }
+};
+inline bool cd_number(const char* text, const char* key, double* out) {
+  if (!text || !key || !out) return false;
+  const size_t k = strlen(key);
+  for (const char* p = strchr(text, '"'); p; p = strchr(p + 1, '"')) {
+    if (strncmp(p + 1, key, k) != 0 || p[1 + k] != '"') continue;
+    const char* v = p + 2 + k;
+    while (*v == ' ') ++v;
+    if (*v != ':') continue;
+    char* end = NULL;
+    const double d = strtod(v + 1, &end);
+    if (end == v + 1 || d != d || d > 1e18 || d < -1e18) return false;
+    *out = d;
+    return true;
+  }
+  return false;
+}
+inline void parked_from_car_data(const char* speed_json,
+                                 const char* gear_json, Parked* p) {
+  p->init();
+  double v;
+  if (speed_json && cd_number(speed_json, "speedActual", &v) &&
+      v >= 0 && v <= 400) {
+    p->speed_known = true; p->speed = v;
+  }
+  if (gear_json && cd_number(gear_json, "gear", &v)) {
+    const int code = static_cast<int>(v >= 0 ? v + 0.5 : v - 0.5);
+    if (code >= 1 && code <= 3) { p->gear = 1 - code; p->gear_known = true; }
+    else if (code >= 5 && code <= 12) {
+      p->gear = code - 4; p->gear_known = true;
+    }
+  }
 }
 
 }  // namespace clear

@@ -2,7 +2,7 @@
 /* Scripted mock transport for the desktop simulator and unit tests.
  * Demo car: DME right 3 codes (clear verifies), DME left 1 (still there
  * after clear), BDC 2 (verifies), KAFAS 1 (no answer on the re-read),
- * FLM left no answer, everything else clean. Every call is logged so tests
+ * everything else clean. Every call is logged so tests
  * can prove a re-read follows every clear. */
 #ifndef MDECK_CLEAR_MOCK_HPP
 #define MDECK_CLEAR_MOCK_HPP
@@ -46,8 +46,6 @@ struct MockTransport : Transport {
     script[0x40].codes_before = 2; script[0x40].codes_after = 0;
     script[0x5D].codes_before = 1; script[0x5D].codes_after = 0;
     script[0x5D].reread_status = kTimeout;
-    script[0x43].scan_status = kTimeout;
-    script[0x43].reread_status = kTimeout;
   }
   int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
             size_t* size, uint8_t* nrc) {

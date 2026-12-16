@@ -29,7 +29,7 @@ int main() {
   CHECK(next_batch_size(12) == 18 && next_batch_size(18) == 36);
   CHECK(next_batch_size(36) == 6 && next_batch_size(7) == 12);
 
-  // Batch maths: 36 ECUs at every editable size, plus a split part.
+  // Batch maths at every editable size.
   CHECK(batch_count_for(12, 36) == 3);
   CHECK(batch_count_for(6, 36) == 6 && batch_count_for(9, 36) == 4);
   CHECK(batch_count_for(18, 36) == 2 && batch_count_for(36, 36) == 1);

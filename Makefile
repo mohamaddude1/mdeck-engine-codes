@@ -22,7 +22,7 @@ export TMPDIR := $(abspath build)
 $(shell mkdir -p build screenshots)
 HOST_CXXFLAGS := -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
 	-Isrc $(NBT_SDK_INC) $(NBT_SDK_UI_INC)
-VERSION ?= 0.6.1
+VERSION ?= 0.6.2
 # Signing inputs have no defaults: the packager supplies their own
 # sequence number, NBT Manager checkout and signing key, e.g.
 #   make package MANAGER_DIR=../manager APP_KEY=/path/to/key.pem SEQ=1
@@ -30,7 +30,7 @@ SEQ ?=
 MANAGER_DIR ?=
 APP_KEY ?=
 
-.PHONY: all test sim host qnx qnx-split libs-qnx package package-staging check clean
+.PHONY: all test sim host qnx libs-qnx package package-staging check clean
 all: test sim qnx
 
 # --- tests + registry/policy exactness ---
@@ -41,12 +41,8 @@ test: build/test
 	./build/test
 	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_dtc.cpp -o build/test-dtc && ./build/test-dtc
 	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_settings.cpp -o build/test-settings && ./build/test-settings
-	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_hsfz.cpp -o build/test-hsfz -lpthread && ./build/test-hsfz
 	python3 tools/check_registry.py
-	@for n in 1 2 3 4 5; do \
-		$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc -DMDECK_ECU_PART=$$n \
-			tests/test_part.cpp -o build/test-part$$n && \
-		./build/test-part$$n || exit 1; done
+
 
 # --- desktop simulator: screenshot renders (real LVGL-kit pages, mock car) ---
 # Renderer only (like SDK ui-gallery): UI libs, no EGL/GLES/X11 dev needed.
@@ -85,19 +81,6 @@ qnx: build/mdeck-clear-codes-qnx
 	$(NBT_MOD_READELF) -h -d build/mdeck-clear-codes-qnx | head -n 30
 	@$(NBT_LLVM_BIN)/llvm-nm -D --defined-only build/mdeck-clear-codes-qnx | grep -qw kdMain \
 		&& echo "OK: kdMain exported" || echo "kdMain NOT exported"
-
-# Installable-today split binaries (manager 160-char policy cap: 8 ECUs/app)
-build/obj/main-qnx-part%.o: src/main.cpp src/*.hpp
-	mkdir -p build/obj
-	$(NBT_QNX_CXX) $(NBT_QNX_CXXFLAGS) $(NBT_QNX_SDK_INC) $(NBT_SDK_INC) \
-		$(NBT_SDK_UI_INC) -O2 -std=c++11 -Wall -Wextra \
-		-fno-exceptions -fno-rtti -DMDECK_ECU_PART=$* -Isrc -c $< -o $@
-build/mdeck-clear-codes-part%-qnx: build/obj/main-qnx-part%.o $(NBT_SDK_UI_QNX_LIBS)
-	$(call nbt_qnx_link,$@,$< $(NBT_SDK_UI_QNX_LIBS),$(NBT_SDK_QNX_LDLIBS))
-qnx-split: build/mdeck-clear-codes-part1-qnx build/mdeck-clear-codes-part2-qnx \
-		build/mdeck-clear-codes-part3-qnx build/mdeck-clear-codes-part4-qnx \
-		build/mdeck-clear-codes-part5-qnx
-	ls -l build/mdeck-clear-codes-part*-qnx
 
 check: test qnx
 	@echo "check-static-init (app object):"

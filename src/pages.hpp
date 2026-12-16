@@ -48,7 +48,7 @@ struct AppState {
   int work_batch_total; // batches at the current batch size
   Settings settings;    // Options, persisted to settings.json
   int options_return;   // screen Back from Options returns to
-  char route[72];       // honest route: validated HSFZ / bridge-only 12
+  char route[72];       // honest route: bridge-only 12 of 36 ECUs
   void init() {
     engine.init(); summary.init();
     screen = kHome; detail = 0; diag_available = false; working = false;
@@ -159,14 +159,9 @@ struct View {
   void part_footer(const AppState* s = NULL) {
     if (s && s->route[0])
       snprintf(model.footer, sizeof(model.footer), "%s", s->route);
-    else if (MDECK_ECU_PART == 0)
-      snprintf(model.footer, sizeof(model.footer),
-               "36 ECUs - batches of %d",
-               s ? s->settings.batch_size : kBatchSize);
     else
       snprintf(model.footer, sizeof(model.footer),
-               "Part %d of 5 - %d of 36 ECUs", MDECK_ECU_PART,
-               active_count());
+               "Bridge only: 12 of 36 ECUs");
   }
 
   void build(const AppState& s, nbt::ui::Page& p, size_t focus_ = 0) {
@@ -189,11 +184,9 @@ struct View {
                s.work_total);
       p.status = status;
       model.layout = cards::kLayoutWorking;
-      if (s.work_phase[0] == 'W' || s.work_phase[0] == 'R')
-        // "Waking gateway" / "Retrying": name the phase, a wake can
-        // take ~25 s and must not look like a hung scan.
-        snprintf(model.pill, sizeof(model.pill), "%s%s", s.work_phase,
-                 s.work_phase[0] == 'W' ? " - up to 25 s" : " silent ECUs");
+      if (s.work_phase[0] == 'R')
+        snprintf(model.pill, sizeof(model.pill), "%s silent ECUs",
+                 s.work_phase);
       else if (s.work_batch >= 1 && s.work_batch <= s.work_batch_total)
         snprintf(model.pill, sizeof(model.pill), "%s batch %d of %d",
                  clearing ? "Clearing" : "Scanning", s.work_batch,
@@ -315,12 +308,15 @@ struct View {
       else
         snprintf(model.footer, sizeof(model.footer),
                  "Back for the ECU list");
-      if (faulted) {
+      if (faulted && bridge_can_clear(kEcus[i].addr)) {
         char cv[40];
         snprintf(cv, sizeof(cv), "%d code%s", r.code_count,
                  r.code_count == 1 ? "" : "s");
         add("Clear this ECU", kActClearOne, i, cards::kIconCheck,
             cards::kBad, "Re-read after", cv);
+      } else if (faulted) {
+        add("Codes only", kActNone, 0, cards::kIconAlert,
+            cards::kWarn, "Clear not in bridge policy");
       }
       add("Re-scan", kActRescanOne, i, cards::kIconRescan, cards::kInfo,
           "Ask this ECU again");
@@ -397,8 +393,12 @@ struct View {
                    :"Generic guidance - not a diagnosis.");
       add("Save snapshot", kActSaveSnapshot, 0, cards::kIconCheck, cards::kGood,
           "Save snapshot file");
-      add("Clear this ECU", kActClearOne, i, cards::kIconStop, cards::kBad,
-          "Re-read after");
+      if (bridge_can_clear(kEcus[i].addr))
+        add("Clear this ECU", kActClearOne, i, cards::kIconStop,
+            cards::kBad, "Re-read after");
+      else
+        add("Codes only", kActNone, 0, cards::kIconAlert, cards::kWarn,
+            "Clear not in bridge policy");
       model.action_count = 2;
       // Info rows: title carries the text (detail layout shows titles).
       char row[96];
@@ -441,7 +441,7 @@ struct View {
       add("Save snapshot now", kActSaveSnapshot, 0, cards::kIconCheck,
           cards::kGood, "Current scan results");
       add("Scan", kActScanAll, 0, cards::kIconScan, cards::kInfo,
-          "Check every ECU again");
+          "Rescan covered ECUs");
       add("Home", kActHome, 0, cards::kIconHome, cards::kNeutral, "Back to start");
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
           "Leave the app", "Exit");
@@ -456,7 +456,7 @@ struct View {
                batch_count_for(s.settings.batch_size, active_count()),
                s.settings.batch_size);
       snprintf(model.pill, sizeof(model.pill), "%s",
-               s.route[0] ? s.route : "36 ECUs");
+               s.route[0] ? s.route : "12 of 36 ECUs");
       model.pill_tone = cards::kInfo;
       const int bs = s.settings.batch_size;
       const int nb = batch_count_for(bs, active_count());
@@ -482,8 +482,8 @@ struct View {
       }
       char allv[48];
       snprintf(allv, sizeof(allv), "%d batches", nb);
-      add("Scan all 36", kActScanAll, 0, cards::kIconScan, cards::kInfo,
-          NULL, allv, "36", cards::kInfo);
+      add("Scan all 12", kActScanAll, 0, cards::kIconScan, cards::kInfo,
+          NULL, allv, "12", cards::kInfo);
       add("Clear all", kActClearAll, 0, cards::kIconCheck,
           e.faulted_ecus() ? cards::kBad : cards::kNeutral,
           NULL, "per batch", "ALL",
@@ -621,12 +621,7 @@ struct View {
           "Leave app", "Exit");
     } else {  // kHome
       p.title = "///M  ENGINE CODES";
-      if (MDECK_ECU_PART == 0) p.status = "F90 M5";
-      else {
-        snprintf(status, sizeof(status), "F90 M5 - part %d/5",
-                 MDECK_ECU_PART);
-        p.status = status;
-      }
+      p.status = "F90 M5";
       model.layout = cards::kLayoutHomeTiles;
       if (!s.diag_available) {
         snprintf(model.pill, sizeof(model.pill), "Not connected");
@@ -635,8 +630,8 @@ struct View {
         model.hero_icon_tone = cards::kBad;
         snprintf(model.headline, sizeof(model.headline), "Not connected");
         snprintf(model.sub, sizeof(model.sub),
-                 "No HSFZ gateway or bridge channel. "
-                 "Plug an ENET cable into OBD.");
+                 "No bridge diag channel. "
+                 "Check the app permissions.");
       } else if (!scanned) {
         snprintf(model.pill, sizeof(model.pill), "Ready");
         model.pill_tone = cards::kGood;
@@ -648,7 +643,7 @@ struct View {
                      ? "Single DME: DME2 not fitted, not probed."
                      : s.settings.dme_mode == kDmeTwin
                            ? "Twin DME: DME2 expected to answer."
-                           : "Check every ECU for fault codes. "
+                           : "Check the 12 covered ECUs. "
                              "DME mode: Auto.");
       } else if (e.faulted_ecus() > 0) {
         snprintf(model.pill, sizeof(model.pill), "Faults found");
@@ -685,7 +680,7 @@ struct View {
       char sv[40], fv[48], cv[48];
       snprintf(sv, sizeof(sv), "%d ECUs", active_count());
       char scansub[96];
-      snprintf(scansub, sizeof(scansub), "All 36, batches of %d",
+      snprintf(scansub, sizeof(scansub), "12 ECUs, batch of %d",
                s.settings.batch_size);
       add("Scan", kActScanAll, 0, cards::kIconScan, cards::kInfo,
           scansub, sv);

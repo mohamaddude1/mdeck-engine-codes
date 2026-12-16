@@ -71,8 +71,7 @@ def main():
     by_addr = sorted(range(36), key=lambda i: addrs[i])
     out += ["};",
             "static const int kEcuCount = sizeof(kEcus) / sizeof(kEcus[0]);",
-            "// Registry indices in ascending address order (policy order;",
-            "// split parts 1-3 are consecutive thirds of this table).",
+            "// Registry indices in ascending address order (policy order).",
             "static const int kEcusByAddr[] = {%s};" %
             ", ".join(str(i) for i in by_addr),
             "} }  // namespace mdeck::clear", "#endif", ""]

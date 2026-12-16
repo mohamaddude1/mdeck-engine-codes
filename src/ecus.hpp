@@ -47,8 +47,7 @@ static const Ecu kEcus[] = {
   {0x0D, "Tailgate / trunk (HKFM)", "HKFM_G11", "comfort", false},
 };
 static const int kEcuCount = sizeof(kEcus) / sizeof(kEcus[0]);
-// Registry indices in ascending address order (policy order;
-// split parts 1-3 are consecutive thirds of this table).
+// Registry indices in ascending address order (policy order).
 static const int kEcusByAddr[] = {11, 21, 24, 35, 4, 9, 0, 1, 2, 3, 22, 20, 19, 23, 6, 25, 26, 7, 16, 17, 10, 27, 28, 32, 34, 33, 18, 5, 12, 14, 13, 15, 30, 31, 8, 29};
 } }  // namespace mdeck::clear
 #endif

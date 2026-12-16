@@ -30,17 +30,21 @@ int main() {
   // Scan the demo car.
   MockTransport mock;
   Engine e; e.init();
-  CHECK(scan_all(mock, e, NULL, NULL, NULL) == 36);
+  CHECK(active_count() == 12);  // bridge policy subset only
+  CHECK(scan_all(mock, e, NULL, NULL, NULL) == 12);
   CHECK(e.scanned_once);
   CHECK(e.r[index_of(0x12)].state == kFaulted);
   CHECK(e.r[index_of(0x12)].code_count == 3);
   CHECK(e.r[index_of(0x13)].code_count == 1);
   CHECK(e.r[index_of(0x40)].code_count == 2);
   CHECK(e.r[index_of(0x5D)].code_count == 1);
-  CHECK(e.r[index_of(0x43)].state == kNoAnswer);   // silence != absent
+  CHECK(e.r[index_of(0x43)].state == kNotScanned);  // outside policy
+  CHECK(strstr(mock.log, "codes:43") == NULL);     // never asked
   CHECK(e.r[index_of(0x18)].state == kClean);
   CHECK(e.faulted_ecus() == 4 && e.faulted_codes() == 7);
-  CHECK(e.no_answer() == 1);
+  CHECK(e.no_answer() == 0);
+  CHECK(bridge_covers(0x01) && !bridge_can_clear(0x01));  // codes-only
+  CHECK(bridge_can_clear(0x12) && !bridge_covers(0x43));
 
   // Ident read (policy read) sanitizes to printable.
   CHECK(read_ident(mock, e, 0));
@@ -70,7 +74,6 @@ int main() {
   }
   // Clean / no-answer ECUs were never cleared.
   CHECK(strstr(mock.log, "clear:18") == NULL);
-  CHECK(strstr(mock.log, "clear:43") == NULL);
 
   // Not parked: first clear refused by manager, rest not attempted,
   // re-read still happened, states stay faulted (nothing claimed cleared).
@@ -122,39 +125,31 @@ int main() {
     CHECK(scan_all(m, e5, NULL, NULL, &Stop::fn) == 0);
     CHECK(!e5.scanned_once);
   }
-  // Batches of 12: 12+12+12=36, per-batch scan and clear.
+  // Batches: the 12 covered ECUs are one batch at size 12; smaller
+  // editable sizes split them (6 = two batches of 6).
   {
-    CHECK(kBatchSize == 12 && kBatchCount == 3);
+    CHECK(kBatchSize == 12 && kBatchCount == 1);
     CHECK(batch_of_index(index_of(0x12)) == 0);
-    CHECK(batch_of_index(index_of(0x63)) == 1);
-    CHECK(batch_of_index(index_of(0x0D)) == 2);
+    CHECK(batch_of_index(index_of(0x63)) == 0);
+    CHECK(batch_of_index(index_of(0x0D)) == -1);  // outside subset
     MockTransport m; Engine e6; e6.init();
     CHECK(scan_batch(m, e6, 0, NULL, NULL, NULL) == 12);
-    CHECK(e6.batch_scanned(0) == 12 && e6.batch_scanned(1) == 0);
-    CHECK(e6.batch_faulted(0) == 3);  // 12, 13, 40 in batch 1
-    CHECK(scan_batch(m, e6, 1, NULL, NULL, NULL) == 12);
-    CHECK(scan_batch(m, e6, 2, NULL, NULL, NULL) == 12);
-    CHECK(e6.batch_faulted(1) == 1);  // KAFAS 5D
-    CHECK(e6.faulted_ecus() == 4);
+    CHECK(e6.batch_scanned(0) == 12);
+    CHECK(e6.batch_faulted(0) == 4);
     const ClearSummary sb = clear_faulted(m, e6, NULL, NULL, NULL, 0);
-    CHECK(sb.attempted == 3 && sb.verified == 2 && sb.still == 1);
-    CHECK(e6.r[index_of(0x5D)].state == kFaulted);  // batch 2 untouched
-    const ClearSummary sb2 = clear_faulted(m, e6, NULL, NULL, NULL, 1);
-    CHECK(sb2.attempted == 1 && sb2.no_answer == 1);
+    CHECK(sb.attempted == 4 && sb.verified == 2 && sb.still == 1);
+    CHECK(sb.no_answer == 1);  // KAFAS re-read silent
   }
-  // Editable batch size (Options): 18 = 2 batches, 6 = 6 batches.
   {
     MockTransport m; Engine e7; e7.init();
-    CHECK(scan_batch(m, e7, 0, NULL, NULL, NULL, 18) == 18);
-    CHECK(e7.batch_scanned(0, 18) == 18 && e7.batch_scanned(1, 18) == 0);
-    CHECK(scan_batch(m, e7, 1, NULL, NULL, NULL, 18) == 18);
+    CHECK(scan_batch(m, e7, 0, NULL, NULL, NULL, 6) == 6);
+    CHECK(e7.batch_scanned(0, 6) == 6 && e7.batch_scanned(1, 6) == 0);
+    CHECK(scan_batch(m, e7, 1, NULL, NULL, NULL, 6) == 6);
     CHECK(e7.faulted_ecus() == 4);
-    const ClearSummary s18 =
-        clear_faulted(m, e7, NULL, NULL, NULL, 0, 18);
-    CHECK(s18.attempted == 3);  // KAFAS (index 18) is batch 2 of 18
-    CHECK(e7.r[index_of(0x5D)].state == kFaulted);
-    CHECK(batch_of_index(index_of(0x0D), 6) == 5);
-    CHECK(batch_of_index(index_of(0x0D), 36) == 0);
+    const ClearSummary s6 =
+        clear_faulted(m, e7, NULL, NULL, NULL, 0, 6);
+    CHECK(s6.attempted == 2);  // 12, 13 in first 6 (40 is 7th)
+    CHECK(e7.r[index_of(0x5D)].state == kFaulted);  // batch 2 untouched
   }
   // --- Single/twin DME auto compatibility (v0.6.0) ---
   // Auto + DME2 silent + DME1 answering: 3 DME2 probes, one DME1
@@ -164,7 +159,7 @@ int main() {
     MockTransport m; m.single_dme();
     Engine e8; e8.init();
     CHECK(e8.dme_mode == kDmeAuto && !e8.single_dme());
-    CHECK(scan_all(m, e8, NULL, NULL, NULL) == 36);
+    CHECK(scan_all(m, e8, NULL, NULL, NULL) == 12);
     CHECK(e8.r[index_of(0x13)].state == kNotFitted);
     CHECK(e8.single_dme());
     CHECK(strcmp(e8.dme_layout_label(), "single") == 0);
@@ -172,7 +167,7 @@ int main() {
     CHECK(strcmp(state_label(e8.r[index_of(0x13)], lbl, sizeof(lbl)),
                  "Not fitted") == 0);
     CHECK(e8.faulted_ecus() == 3);        // 12, 40, 5D (no 13)
-    CHECK(e8.no_answer() == 1);           // only FLM 43
+    CHECK(e8.no_answer() == 0);
     // Exactly 3 probes of 13, then the DME1 confirmation codes:12.
     CHECK(strstr(m.log, "codes:13;codes:13;codes:13;codes:12;") != NULL);
     CHECK(strstr(m.log, "codes:13;codes:13;codes:13;codes:13") == NULL);
@@ -192,9 +187,10 @@ int main() {
     MockTransport mb; mb.single_dme();
     scan_batch(mb, e8b, 0, NULL, NULL, NULL);
     CHECK(e8b.r[index_of(0x13)].state == kNotFitted);
-    CHECK(e8b.batch_faulted(0) == 2);     // 12 + 40
-    const ClearSummary sb1 = clear_faulted(mb, e8b, NULL, NULL, NULL, 1);
-    CHECK(sb1.not_fitted == 0);           // batch 2: DME2 not in scope
+    CHECK(e8b.batch_faulted(0) == 3);     // 12 + 40 + 5D
+    const ClearSummary sb1 =
+        clear_faulted(mb, e8b, NULL, NULL, NULL, 1, 6);
+    CHECK(sb1.not_fitted == 0);           // batch 2 of 6: no DME2
   }
   // Auto + both DMEs silent: route unproven, both stay No answer,
   // no retries, no single verdict.
@@ -225,7 +221,7 @@ int main() {
     CHECK(e11.r[index_of(0x13)].state == kNoAnswer);
     CHECK(!e11.single_dme());
     CHECK(strstr(m.log, "codes:13;codes:13") == NULL);
-    CHECK(e11.no_answer() == 2);          // 13 + FLM 43
+    CHECK(e11.no_answer() == 1);          // DME2 only
   }
   // Single mode: DME2 marked at once, never probed (no timeout paid),
   // even before any scan; leaving Single forgets the verdict.
@@ -236,7 +232,7 @@ int main() {
     CHECK(e12.single_dme());
     scan_all(m, e12, NULL, NULL, NULL);
     CHECK(strstr(m.log, "codes:13") == NULL);
-    CHECK(e12.faulted_ecus() == 3 && e12.no_answer() == 1);
+    CHECK(e12.faulted_ecus() == 3 && e12.no_answer() == 0);
     apply_dme_mode(e12, kDmeAuto);
     CHECK(e12.r[index_of(0x13)].state == kNotScanned);
     CHECK(!e12.single_dme());
@@ -293,26 +289,26 @@ int main() {
     CHECK(!e15.single_dme());
   }
 
-  // v0.6.1 retry pass: an ECU silent on the first pass but awake
-  // on the second is read in the same scan (bus wake), and the
-  // answered count reports X/36 honestly.
+  // Retry pass: an ECU silent on the first pass but awake on the
+  // second is read in the same scan (bus wake), and the answered
+  // count reports X/12 honestly.
   {
     struct Wakes : MockTransport {
       int seen[256];
       Wakes() { memset(seen, 0, sizeof(seen)); }
       int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
                 size_t* size, uint8_t* nrc) {
-        if (ecu == 0x30 && ++seen[ecu] == 1) return kTimeout;
-        if (ecu == 0x43) return kTimeout;  // stays silent
+        if (ecu == 0x29 && ++seen[ecu] == 1) return kTimeout;
+        if (ecu == 0x21) return kTimeout;  // stays silent
         return MockTransport::codes(ecu, mask, out, cap, size, nrc);
       }
     } m;
     Engine e; e.init();
-    CHECK(scan_all(m, e, NULL, NULL, NULL) == 36);
-    CHECK(e.r[index_of(0x30)].state == kClean);   // retry pass read it
-    CHECK(m.seen[0x30] == 2);
-    CHECK(e.r[index_of(0x43)].state == kNoAnswer);
-    CHECK(e.answered() == 35);
+    CHECK(scan_all(m, e, NULL, NULL, NULL) == 12);
+    CHECK(e.r[index_of(0x29)].state == kClean);   // retry pass read it
+    CHECK(m.seen[0x29] == 2);
+    CHECK(e.r[index_of(0x21)].state == kNoAnswer);
+    CHECK(e.answered() == 11);
   }
   // Busy NRC 0x21 is retried inside scan_one, not recorded as error.
   {
@@ -329,6 +325,32 @@ int main() {
     scan_one(m, e, index_of(0x18));
     CHECK(e.r[index_of(0x18)].state == kClean);
     CHECK(m.n == 3);
+  }
+
+  // Fail-closed parked gate (v0.6.2): only a fresh speed 0 AND
+  // gear P/N allows a clear; unknown/missing/moving all block.
+  {
+    Parked pk;
+    parked_from_car_data("{\"speedActual\":0}", "{\"gear\":3}", &pk);
+    CHECK(pk.clear_allowed());                    // 0 + P
+    parked_from_car_data("{\"speedActual\":0}", "{\"gear\":1}", &pk);
+    CHECK(pk.clear_allowed());                    // 0 + N
+    parked_from_car_data("{\"speedActual\":0}", NULL, &pk);
+    CHECK(!pk.clear_allowed());                   // gear unknown
+    parked_from_car_data(NULL, "{\"gear\":3}", &pk);
+    CHECK(!pk.clear_allowed());                   // speed unknown
+    parked_from_car_data(NULL, NULL, &pk);
+    CHECK(!pk.clear_allowed());                   // no car-data
+    parked_from_car_data("{\"speedActual\":65535}", "{\"gear\":3}", &pk);
+    CHECK(!pk.clear_allowed());                   // unavailable
+    parked_from_car_data("{\"speedActual\":1}", "{\"gear\":3}", &pk);
+    CHECK(!pk.clear_allowed() && pk.known_moving());
+    parked_from_car_data("{\"speedActual\":0}", "{\"gear\":2}", &pk);
+    CHECK(!pk.clear_allowed());                   // reverse
+    parked_from_car_data("{\"speedActual\":0}", "{\"gear\":5}", &pk);
+    CHECK(!pk.clear_allowed());                   // gear 1
+    parked_from_car_data("garbage", "garbage", &pk);
+    CHECK(!pk.clear_allowed());
   }
 
   if (failures) { printf("%d FAILURES\n", failures); return 1; }

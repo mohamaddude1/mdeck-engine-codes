@@ -92,7 +92,7 @@ int render_focus_seq(AppState& s, const size_t* focuses, int n,
   return rc;
 }
 /* Touch regression on the real renderer + SDK Nav: tap a visible ECU
- * row, drag-scroll the 36 list, tap an Options row, tap Home Exit and
+ * row, drag-scroll the ECU list, tap an Options row, tap Home Exit and
  * the header gear. Coordinates come from the hits the draw recorded,
  * exactly what a finger hits in the car. */
 int tap_slot(AppState& s, int slot, nbt::ui::Action* out) {
@@ -270,7 +270,7 @@ int check_touch() {
   scan_all(mock, base.engine, NULL, NULL, NULL);
   struct { const char* label; int screen; size_t focus; } cases[] = {
       {"home", kHome, 0},     {"ecu-list", kList, 0},
-      {"ecu-list-end", kList, 35}, {"detail", kDetail, 0},
+      {"ecu-list-end", kList, 11}, {"detail", kDetail, 0},
       {"dtc", kDtc, 0},       {"saved", kSaved, 0},
       {"batches", kBatches, 0}, {"batch", kBatch, 0},
       {"options", kOptions, 0}, {"summary", kSummary, 0},
@@ -281,7 +281,7 @@ int check_touch() {
     s.detail = 0; s.dtc_ecu = 0; s.dtc_index = 0; s.saved_count = 3;
     s.working = s.screen == kWorking;
     snprintf(s.work_phase, sizeof(s.work_phase), "Scanning");
-    s.work_current = 3; s.work_done = 3; s.work_total = 36;
+    s.work_current = 3; s.work_done = 3; s.work_total = active_count();
     rc |= check_touch_screen(cases[i].label, s, cases[i].focus);
   }
   // Header gear tap opens Options (kit target, slot after items).
@@ -402,14 +402,15 @@ int main(int argc, char** argv) {
   // 1: home before scan.  8 (rendered last): no diag channel.
   rc |= render(dir, "01-home", s, 0);
 
-  // 2: scanning, mid-way (first 14 ECUs really scanned).
+  // 2: scanning, mid-way (first 5 covered ECUs really scanned).
   AppState scanning = s;
-  for (int i = 0; i < 14; ++i) scan_one(mock, scanning.engine, i);
+  for (int k = 0; k < 5; ++k)
+    scan_one(mock, scanning.engine, active_index(k));
   scanning.screen = kWorking;
   snprintf(scanning.work_phase, sizeof(scanning.work_phase), "Scanning");
-  scanning.work_current = 14; scanning.work_done = 14;
-  scanning.work_batch = 2; scanning.work_batch_total = 3;
-  scanning.work_total = kEcuCount; scanning.working = true;
+  scanning.work_current = active_index(5); scanning.work_done = 5;
+  scanning.work_batch = 1; scanning.work_batch_total = 1;
+  scanning.work_total = active_count(); scanning.working = true;
   rc |= render(dir, "02-scanning", scanning, 0);
 
   // Full scan on the demo car.
@@ -465,7 +466,7 @@ int main(int argc, char** argv) {
   // 12: batches list + 13: batch detail (after full scan).
   AppState bat; bat.init(); bat.diag_available = true;
   snprintf(bat.route, sizeof(bat.route),
-           "HSFZ gateway 169.254.21.3 - all 36 ECUs");
+           "Bridge only: 12 of 36 ECUs");
   MockTransport mock5; scan_all(mock5, bat.engine, NULL, NULL, NULL);
   bat.screen = kBatches;
   rc |= render(dir, "12-batches", bat, 0);
@@ -494,8 +495,8 @@ int main(int argc, char** argv) {
 
   // 18/19: ECU list scrolled by the wheel (focus mid-list, then last).
   AppState lst = conf; lst.screen = kList; lst.pending_clear = -2;
-  rc |= render(dir, "18-ecu-list-scroll", lst, 20);
-  rc |= render(dir, "19-ecu-list-end", lst, 35);
+  rc |= render(dir, "18-ecu-list-scroll", lst, 6);
+  rc |= render(dir, "19-ecu-list-end", lst, 11);
   // 20: Options with Exit focused (wheel reached the last row).
   rc |= render(dir, "20-options-exit", opt, 6);
   // 21: Home with the Exit tile focused (touch/wheel exit).
@@ -532,12 +533,13 @@ int main(int argc, char** argv) {
     // Mid-scan working screen on the single-DME car.
     MockTransport smock2; smock2.single_dme();
     AppState sscan; sscan.init(); sscan.diag_available = true;
-    for (int i = 0; i < 14; ++i) scan_one(smock2, sscan.engine, i);
+    for (int k = 0; k < 5; ++k)
+      scan_one(smock2, sscan.engine, active_index(k));
     sscan.screen = kWorking; sscan.working = true;
     snprintf(sscan.work_phase, sizeof(sscan.work_phase), "Scanning");
-    sscan.work_current = 14; sscan.work_done = 14;
-    sscan.work_batch = 2; sscan.work_batch_total = 3;
-    sscan.work_total = kEcuCount;
+    sscan.work_current = active_index(5); sscan.work_done = 5;
+    sscan.work_batch = 1; sscan.work_batch_total = 1;
+    sscan.work_total = active_count();
     rc |= render(dir, "26-scanning-single-dme", sscan, 0);
     // Options with DME MODE focused, set to Single.
     AppState sopt; sopt.init(); sopt.diag_available = true;
@@ -546,10 +548,10 @@ int main(int argc, char** argv) {
     rc |= render(dir, "27-options-dme-mode", sopt, 4);
   }
   // Wheel regression on the real renderer, no invalidate between turns:
-  // list 0->1->11->12->20->35 (window slides), home 0->1->2, options.
+  // list 0->1->5->11 (window slides), home 0->1->2, options.
   {
-    const size_t seq[] = {0, 1, 11, 12, 20, 35, 34, 0};
-    rc |= render_focus_seq(lst, seq, 8, "wheel-list");
+    const size_t seq[] = {0, 1, 5, 11, 10, 0};
+    rc |= render_focus_seq(lst, seq, 6, "wheel-list");
     AppState home; home.init(); home.diag_available = true;
     const size_t hseq[] = {0, 1, 2, 3, 4, 5, 6, 0};
     rc |= render_focus_seq(home, hseq, 8, "wheel-home");
@@ -561,25 +563,14 @@ int main(int argc, char** argv) {
 
   rc |= check_touch();
 
-  // 28: waking the gateway at scan start (v0.6.1 route honesty).
+  // 28: home on the bridge-only route: never claims all 36.
   {
-    AppState wake; wake.init(); wake.diag_available = true;
-    wake.screen = kWorking; wake.working = true;
-    snprintf(wake.work_phase, sizeof(wake.work_phase), "Waking gateway");
-    snprintf(wake.route, sizeof(wake.route),
-             "Bridge only 12/36 - plug ENET into OBD");
-    wake.work_current = 0; wake.work_done = 0;
-    wake.work_batch = 1; wake.work_batch_total = 3;
-    wake.work_total = kEcuCount;
-    rc |= render(dir, "28-waking-gateway", wake, 0);
-    // 29: home on the bridge-only route: never claims all 36.
     AppState fb; fb.init(); fb.diag_available = true;
     snprintf(fb.route, sizeof(fb.route),
-             "Bridge only 12/36 - plug ENET into OBD");
+             "Bridge only: 12 of 36 ECUs");
     snprintf(fb.toast, sizeof(fb.toast),
-             "Scan: 12/36 answered, 1 faulted, 24 no answer"
-             " - INCOMPLETE, bridge only");
-    rc |= render(dir, "29-home-bridge-only", fb, 0);
+             "Scan: 12/12 answered, 1 faulted, 0 no answer");
+    rc |= render(dir, "28-home-bridge-only", fb, 0);
   }
 
   // 9: diagnostics channel not granted.
