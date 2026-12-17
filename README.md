@@ -4,6 +4,9 @@
 Version **0.6.2**. One native NBTFoundry SDK app that scans and clears
 fault codes through the signed bridge diag policy only: **12 of the
 36 ECUs** of a 2019 BMW M5 F90 pre-LCI (NBTevo_W20204I, 1440x540).
+Only 12 of 36 ECUs can be scanned in this build; the other 24 are
+not asked, and the app says so on the home screen rather than
+implying a full-car scan.
 01 10 21 22 are codes-only; 12 13 18 19 29 40 5D 63 are codes+clear.
 ECUs outside the policy are never asked. Twin DME 0x12 (right) /
 0x13 (left) are always separate, KAFAS is 0x5D, BDC 0x40.

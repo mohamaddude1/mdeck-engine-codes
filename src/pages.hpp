@@ -638,13 +638,9 @@ struct View {
         model.hero_icon = cards::kIconScan;
         model.hero_icon_tone = cards::kInfo;
         snprintf(model.headline, sizeof(model.headline), "Ready to scan");
-        snprintf(model.sub, sizeof(model.sub), "%s",
-                 s.settings.dme_mode == kDmeSingle
-                     ? "Single DME: DME2 not fitted, not probed."
-                     : s.settings.dme_mode == kDmeTwin
-                           ? "Twin DME: DME2 expected to answer."
-                           : "Check the 12 covered ECUs. "
-                             "DME mode: Auto.");
+        snprintf(model.sub, sizeof(model.sub),
+                 "Only 12 of 36 ECUs can be scanned in this "
+                 "build. The other 24 are not asked.");
       } else if (e.faulted_ecus() > 0) {
         snprintf(model.pill, sizeof(model.pill), "Faults found");
         model.pill_tone = cards::kWarn;
