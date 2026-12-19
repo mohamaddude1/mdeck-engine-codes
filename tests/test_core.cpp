@@ -113,6 +113,13 @@ int main() {
     CHECK(clear_one(m, e4, 0) == kClearRefused);
     CHECK(e4.r[0].state == kFaulted);
     CHECK(clear_one(m, e4, 1) == kClearBusy);
+    // Clear no-retransmit: exactly one clear frame per ECU per
+    // attempt, even when the re-read gets no answer (KAFAS demo).
+    { MockTransport m9; Engine e9; e9.init(); scan_all(m9,e9,NULL,NULL,NULL);
+      clear_one(m9, e9, index_of(0x5D));
+      int clears=0; const char*q=m9.log;
+      while((q=strstr(q,"clear:5D;"))){++clears;q+=9;}
+      CHECK(clears==1); }
     CHECK(e4.r[1].state == kFaulted);
   }
   // Malformed codes payload (not a multiple of 4) is an error, not clean.

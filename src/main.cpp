@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-/* MDeck Engine Codes v0.6.3 - ONE native QNX package, bridge-only.
+/* MDeck Engine Codes v0.6.5 - ONE native QNX package, bridge-only.
  * Service (beta): CBS read + manual log only; reset is not in
  * this build (no control permission, 2E refused in-app).
  * Diagnostics go through the signed bridge diag policy only: the
@@ -491,20 +491,34 @@ void start_cmd(int cmd, int arg) {
 
 // Options: mutate + persist at once; focus stays on the row so the
 // wheel can keep scrolling and push again to cycle further.
-void apply_setting(int act) {
+void apply_setting(int act, int delta = 1, bool cycle = true) {
   Settings next;
   pthread_mutex_lock(&g_mu);
   next = g_state.settings;
   switch (act) {
-    case kActSetBatch: next.batch_size = next_batch_size(next.batch_size); break;
-    case kActSetAutoSave: next.auto_save = !next.auto_save; break;
-    case kActSetFreeze: next.freeze_frame = !next.freeze_frame; break;
+    case kActSetBatch: {
+      // Push cycles forward; tilt steps -1/+1 through the same
+      // cycle, so tilt direction always means smaller/bigger.
+      static const int kSizes[] = {6, 9, 12, 18, 36};
+      int at = 2;
+      for (int i = 0; i < 5; ++i)
+        if (kSizes[i] == next.batch_size) at = i;
+      next.batch_size = kSizes[(at + (cycle || delta > 0 ? 1 : 4)) % 5];
+      break;
+    }
+    case kActSetAutoSave:
+      next.auto_save = cycle ? !next.auto_save : delta > 0;
+      break;
+    case kActSetFreeze:
+      next.freeze_frame = cycle ? !next.freeze_frame : delta > 0;
+      break;
     case kActSetUnits:
       next.units = next.units == kUnitsImperial ? kUnitsMetric
                                                 : kUnitsImperial;
       break;
     case kActSetDmeMode:
-      next.dme_mode = next_dme_mode(next.dme_mode);
+      next.dme_mode = cycle ? next_dme_mode(next.dme_mode)
+                            : (next.dme_mode + (delta > 0 ? 1 : 2)) % 3;
       break;
     default: break;
   }
@@ -612,13 +626,25 @@ void reconcile_live_settings(const nbt::app::Lifecycle& lc,
         "engine-codes live-settings unchanged; OPTIONS values kept");
   }
 }
-void open_options(int from_screen) {
+/* OPTION key / gear / Options tile: toggle Options open/closed.
+ * While work runs the key is refused with a toast instead of
+ * doing nothing (settings must not change mid-scan/clear).
+ * Returns true when the caller should arm the toast timer. */
+bool toggle_options(int from_screen) {
+  bool blocked = false;
   pthread_mutex_lock(&g_mu);
-  if (g_state.screen != kOptions && !g_state.working) {
+  if (g_state.working || g_state.screen == kWorking) {
+    snprintf(g_state.toast, sizeof(g_state.toast),
+             "Options after this finishes - Cancel stops it");
+    blocked = true;
+  } else if (g_state.screen == kOptions) {
+    g_state.screen = g_state.options_return;
+  } else {
     g_state.options_return = from_screen;
     g_state.screen = kOptions;
   }
   pthread_mutex_unlock(&g_mu);
+  return blocked;
 }
 
 }  // namespace
@@ -681,6 +707,7 @@ int main(int argc, char** argv) {
   static MenuObserver observer;
   window.observe(&observer);
   size_t focus = 0;
+  size_t focus_mem[kServiceEdit + 1] = {0};  // per-screen focus restore
   size_t dialog_focus = 0;  // 0 = Cancel, the safe default on open
   int last_pending = -2;
   int last_service_dialog = -1;
@@ -691,7 +718,14 @@ int main(int argc, char** argv) {
     const uint64_t now = nbt::app::monotonic_ms();
     AppState snap;
     pthread_mutex_lock(&g_mu); snap = g_state; pthread_mutex_unlock(&g_mu);
-    if (snap.screen != last_screen) { focus = 0; last_screen = snap.screen; }
+    if (snap.screen != last_screen) {
+      if (last_screen >= 0 && last_screen <= kServiceEdit)
+        focus_mem[last_screen] = focus;
+      // Working/Summary are transient: always land on first item.
+      focus = (snap.screen == kWorking || snap.screen == kSummary)
+                  ? 0 : focus_mem[snap.screen];
+      last_screen = snap.screen;
+    }
     if (snap.pending_clear != last_pending) {
       dialog_focus = 0; last_pending = snap.pending_clear;
     }
@@ -765,9 +799,9 @@ int main(int argc, char** argv) {
           quit = true;
           lifecycle.request_stop();
           break;
-        case nbt::ui::Action::kOption:  // OPTION key
-        case nbt::ui::Action::kGear:    // header gear
-          open_options(snap.screen);
+        case nbt::ui::Action::kOption:  // OPTION key (toggles)
+        case nbt::ui::Action::kGear:    // header gear (toggles)
+          if (toggle_options(snap.screen)) toast_until = now + 2500;
           break;
         case nbt::ui::Action::kOther:
           // Tilt left/right: adjust a focused service-entry row,
@@ -775,7 +809,18 @@ int main(int argc, char** argv) {
           if (ev.key == nbt::ui::kNavLeft ||
               ev.key == nbt::ui::kNavRight) {
             const int delta = ev.key == nbt::ui::kNavRight ? 1 : -1;
-            if (snap.screen == kServiceEdit &&
+            if (snap.screen == kOptions &&
+                focus < view.items.count() &&
+                (view.actions[focus] == kActSetBatch ||
+                 view.actions[focus] == kActSetAutoSave ||
+                 view.actions[focus] == kActSetFreeze ||
+                 view.actions[focus] == kActSetUnits ||
+                 view.actions[focus] == kActSetDmeMode)) {
+              // Tilt left/right adjusts the focused setting in
+              // that direction (push still cycles).
+              apply_setting(view.actions[focus], delta, false);
+              toast_until = now + 2500;
+            } else if (snap.screen == kServiceEdit &&
                 focus < view.items.count() &&
                 view.actions[focus] == kActEditRow) {
               pthread_mutex_lock(&g_mu);
@@ -1068,7 +1113,9 @@ int main(int argc, char** argv) {
               g_state.screen = kService;
               pthread_mutex_unlock(&g_mu);
               break;
-            case kActOptions: open_options(snap.screen); break;
+            case kActOptions:
+              if (toggle_options(snap.screen)) toast_until = now + 2500;
+              break;
             case kActSetBatch:
             case kActSetAutoSave:
             case kActSetFreeze:

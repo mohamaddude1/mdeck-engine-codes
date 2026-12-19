@@ -21,6 +21,10 @@ int main(){
   assert(save_snapshot("/tmp",e,"2026-12-15T00:00:00Z",-1,"scan"));
   assert(save_snapshot("/tmp",e,"2026-12-15T00:01:00Z",-1,"after-clear"));
   assert(count_saved("/tmp")>=2);
+  // Log rotation: store stays bounded at newest 20 sessions.
+  for(int i=0;i<25;++i)
+    assert(save_snapshot("/tmp",e,"2026-12-15T01:00:00Z",-1,"scan"));
+  assert(count_saved("/tmp")==20);
   // CC0 generic-OBD causes for the mapped codes only.
   const ObdCc0* cc0 = obd_cc0("P0299");
   assert(cc0 && strstr(cc0->title, "Underboost"));

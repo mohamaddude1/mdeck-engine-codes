@@ -294,6 +294,23 @@ inline bool save_snapshot(const char* dir,const Engine& e,const char* iso_time,
   FILE* f=fopen(path,"rb");
   if(f){used=fread(existing,1,sizeof(existing)-1,f);fclose(f);existing[used]=0;
     while(used&& (existing[used-1]=='\n'||existing[used-1]==' ')) existing[--used]=0;}
+  // Log rotation: keep newest 20 sessions, drop oldest first so
+  // dtc_store.json stays bounded and never truncates mid-JSON.
+  if(used>2&&existing[0]=='['){
+    const int kKeepSessions=20;
+    for(;;){
+      int n=0; const char*q=existing;
+      while((q=strstr(q,"{\"time\":\""))){++n;q+=9;}
+      if(n<kKeepSessions) break;
+      const char*first=strstr(existing,"{\"time\":\"");
+      const char*second=first?strstr(first+9,"{\"time\":\""):NULL;
+      if(!second) break;
+      size_t tail=(size_t)(existing+used-second);
+      memmove(existing+1,second,tail); used=1+tail; existing[used]=0;
+      while(used&&(existing[used-1]=='\n'||existing[used-1]==' '))
+        existing[--used]=0;
+    }
+  }
   f=fopen(path,"wb"); if(!f) return false;
   bool ok;
   if(used>2&&existing[0]=='['&&existing[used-1]==']'){

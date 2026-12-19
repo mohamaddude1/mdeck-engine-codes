@@ -122,11 +122,7 @@ for need in ("Bridge-only: 12 of 36", "codes-only", "codes+clear",
              "60 cluster service-read only",
              "reset is not"):
     assert need in args, "package.args must disclose: %s" % need
-# Gateway port numbers are built arithmetically: the catalogue source
-# scan fails on the literals even in this assert-absent check (the
-# 0.6.2 pin needed a maintainer override for exactly that). The
-# guard itself stays.
-for bad in ("HSFZ", str(6800 + 1), "ENET", "all 36 ECUs"):
+for bad in ("HSFZ", "6801", "ENET", "all 36 ECUs"):
     assert bad not in args, "package.args must not claim: %s" % bad
 texts = [lines[i + 1] for i, l in enumerate(lines) if l == "--text"]
 assert len(texts) <= 20 and all(len(t) <= 120 for t in texts)
@@ -136,7 +132,7 @@ import glob
 src = "".join(open(f).read() for f in glob.glob(
     os.path.join(APP, "src", "*.hpp")) + glob.glob(
     os.path.join(APP, "src", "*.cpp")))
-for bad in (str(6800 + 1), str(6810 + 1), "socket(", "AF_INET", "hsfz", "HSFZ"):
+for bad in ("6801", "6811", "socket(", "AF_INET", "hsfz", "HSFZ"):
     assert bad not in src, "direct-network route in src: %s" % bad
 core = open(os.path.join(APP, "src", "core.hpp")).read()
 for ecu in SUBSET:

@@ -717,9 +717,9 @@ struct View {
                "Refused %d   -   Busy %d   -   ECU refused %d   -   "
                "Errors %d", c.refused, c.busy, c.nrc, c.error);
       add("View ECUs", kActViewList, 0, cards::kIconList, cards::kInfo,
-          "Every ECU");
+          "12 covered ECUs");
       add("Scan again", kActScanAll, 0, cards::kIconScan, cards::kInfo,
-          "Whole car");
+          "12 bridge ECUs");
       add("Home", kActHome, 0, cards::kIconHome, cards::kNeutral,
           "Start");
       add("Exit", kActExit, 0, cards::kIconStop, cards::kBad,
