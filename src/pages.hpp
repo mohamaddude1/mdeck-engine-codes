@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "core.hpp"
+#include "service.hpp"
 #include "dtc.hpp"
 #include "ui.hpp"
 #include "nbt/ui/page.hpp"
@@ -19,13 +20,15 @@ namespace mdeck {
 namespace clear {
 
 enum Screen { kHome = 0, kList, kDetail, kWorking, kSummary, kDtc, kSaved,
-              kBatches, kBatch, kOptions };
+              kBatches, kBatch, kOptions, kService, kServiceEdit };
 enum ItemAction {
   kActNone = 0, kActScanAll, kActViewList, kActClearAll, kActEcu,
   kActClearOne, kActRescanOne, kActBack, kActHome, kActCancelWork,
   kActDtc, kActSaved, kActSaveSnapshot, kActBatches, kActBatch,
   kActScanBatch, kActClearBatch, kActOptions, kActSetBatch,
-  kActSetAutoSave, kActSetFreeze, kActSetUnits, kActSetDmeMode, kActExit
+  kActSetAutoSave, kActSetFreeze, kActSetUnits, kActSetDmeMode, kActExit,
+  kActService, kActServiceRead, kActCbsItem, kActLogAdd, kActLogEntry,
+  kActEditRow, kActEditSave, kActEditDelete, kActEditCancel
 };
 
 struct AppState {
@@ -48,6 +51,7 @@ struct AppState {
   int work_batch_total; // batches at the current batch size
   Settings settings;    // Options, persisted to settings.json
   int options_return;   // screen Back from Options returns to
+  ServiceState service;  // Service (beta): CBS + manual log
   char route[72];       // honest route: bridge-only 12 of 36 ECUs
   void init() {
     engine.init(); summary.init();
@@ -58,6 +62,7 @@ struct AppState {
     dtc_ecu = 0; dtc_index = 0; saved_count = 0; freeze[0] = 0;
     batch = 0; work_batch = 0; work_batch_total = kBatchCount;
     settings.defaults(); options_return = kHome; route[0] = 0;
+    service.init();
   }
 };
 
@@ -544,6 +549,106 @@ struct View {
       model.action_count = model.tile_count;
       snprintf(model.note, sizeof(model.note),
                "Scan and clear run %d ECUs at a time.", bs);
+
+    } else if (s.screen == kService) {
+      // Service (beta), read-only: CBS items from the car + the
+      // manual log. Push a log entry to edit it. Back goes Home.
+      p.title = "///M  SERVICE (BETA)";
+      p.status = "Beta";
+      model.layout = cards::kLayoutList;
+      snprintf(model.headline, sizeof(model.headline),
+               "Service (beta)");
+      snprintf(model.pill, sizeof(model.pill), "BETA");
+      model.pill_tone = cards::kWarn;
+      const ServiceState& sv = s.service;
+      char rv[48];
+      if (sv.read_done)
+        snprintf(rv, sizeof(rv), "%d items", sv.item_count);
+      else
+        snprintf(rv, sizeof(rv), "Not read");
+      add("Read service", kActServiceRead, 0, cards::kIconRescan,
+          cards::kInfo, NULL, rv, "from car", cards::kInfo);
+      char av[48];
+      snprintf(av, sizeof(av), "%d saved", sv.log.count);
+      add("Add entry", kActLogAdd, 0, cards::kIconCheck,
+          cards::kGood, NULL, av, "your log", cards::kGood);
+      if (sv.item_count == 0) {
+        add(sv.read_done ? "No service items answered"
+                         : "No service reading yet",
+            kActNone, 0, cards::kIconAlert, cards::kWarn, NULL,
+            "Beta", "Read service", cards::kWarn);
+      }
+      for (int i = 0; i < sv.item_count; ++i) {
+        const CbsItem& it = sv.items[i];
+        char left[48], due[48];
+        cbs_format_remaining(it, left, sizeof(left));
+        cbs_format_due(it, due, sizeof(due));
+        const int tone = cbs_tone(it) == 3 ? cards::kBad
+                         : cbs_tone(it) == 2 ? cards::kWarn
+                         : cbs_tone(it) == 1 ? cards::kGood
+                                             : cards::kNeutral;
+        add(cbs_item_name(it.id), kActCbsItem, i, cards::kIconNone,
+            tone, NULL, left, due, tone);
+      }
+      add("Your service log", kActNone, 0, cards::kIconList,
+          cards::kNeutral, NULL, av, "newest first",
+          cards::kNeutral);
+      // Fit the 48-row cap: CBS items first, then newest entries.
+      int shown = 0;
+      for (int i = 0; i < sv.log.count &&
+                      model.tile_count < 46; ++i, ++shown) {
+        const ServiceEntry& e = sv.log.entries[i];
+        char det[48];
+        if (e.notes[0])
+          snprintf(det, sizeof(det), "%d km - %s", e.km, e.notes);
+        else
+          snprintf(det, sizeof(det), "%d km", e.km);
+        add(e.item, kActLogEntry, i, cards::kIconNone,
+            cards::kInfo, NULL, e.date, det, cards::kInfo);
+      }
+      if (shown < sv.log.count) {
+        char more[96];
+        snprintf(more, sizeof(more), "+ %d older entries",
+                 sv.log.count - shown);
+        add(more, kActNone, 0, cards::kIconNone, cards::kNeutral,
+            NULL, "in log file", NULL, cards::kNeutral);
+      }
+      add("Home", kActHome, 0, cards::kIconHome, cards::kNeutral,
+          NULL, "Back", "go back", cards::kNeutral);
+    } else if (s.screen == kServiceEdit) {
+      // Manual entry editor: tilt left/right adjusts the focused
+      // row, push steps bigger (date +30 days, km +1000, presets
+      // cycle). Save writes service-log.tsv at once.
+      p.title = "///M  SERVICE ENTRY";
+      p.status = "Tilt adjusts";
+      model.layout = cards::kLayoutList;
+      const ServiceState& sv = s.service;
+      snprintf(model.headline, sizeof(model.headline), "%s",
+               sv.edit_index < 0 ? "Add service entry"
+                                 : "Edit service entry");
+      snprintf(model.pill, sizeof(model.pill), "BETA");
+      model.pill_tone = cards::kWarn;
+      const ServiceEntry& d = sv.draft;
+      add("Item", kActEditRow, 0, cards::kIconManual, cards::kInfo,
+          NULL, d.item, "tilt / push", cards::kInfo);
+      add("Date", kActEditRow, 1, cards::kIconList, cards::kInfo,
+          NULL, d.date, "tilt 1d push 30d", cards::kInfo);
+      char kv[48];
+      snprintf(kv, sizeof(kv), "%d km", d.km);
+      add("Km", kActEditRow, 2, cards::kIconPulse, cards::kInfo,
+          NULL, kv, "tilt 100 push 1000", cards::kInfo);
+      add("Notes", kActEditRow, 3, cards::kIconList, cards::kInfo,
+          NULL, d.notes[0] ? d.notes : "(blank)", "tilt / push",
+          cards::kInfo);
+      add("Save entry", kActEditSave, 0, cards::kIconCheck,
+          cards::kGood, NULL, "Save", "writes log", cards::kGood);
+      if (sv.edit_index >= 0)
+        add("Delete entry", kActEditDelete, 0, cards::kIconStop,
+            cards::kBad, NULL, "Delete", "asks first",
+            cards::kBad);
+      add("Cancel", kActEditCancel, 0, cards::kIconBack,
+          cards::kNeutral, NULL, "Back", "no save",
+          cards::kNeutral);
     } else if (s.screen == kOptions) {
       // Wheel scrolls, push changes the focused setting, Back returns,
       // Exit leaves the app. Values persist to settings.json at once.
@@ -703,6 +808,18 @@ struct View {
                                : "Auto-save off", lv);
       char ov[48];
       snprintf(ov, sizeof(ov), "batch %d", s.settings.batch_size);
+      {
+        char svc[48];
+        if (s.service.read_done)
+          snprintf(svc, sizeof(svc), "%d items", s.service.item_count);
+        else if (s.service.log.count)
+          snprintf(svc, sizeof(svc), "%d log entries",
+                   s.service.log.count);
+        else
+          snprintf(svc, sizeof(svc), "Beta");
+        add("Service (beta)", kActService, 0, cards::kIconShield,
+            cards::kWarn, "Service due + your log", svc);
+      }
       add("Options", kActOptions, 0, cards::kIconManual, cards::kInfo,
           "Batch, DME mode, units", ov);
       // Direct touch/wheel exit on Home (Back and MENU also leave).
@@ -728,7 +845,24 @@ struct View {
     }
     if (!hits_key) hits_key = 1;
     p.custom = &custom;
-    if (s.pending_clear != -2) {
+    if (s.service.pending_delete >= 0 &&
+        s.service.pending_delete < s.service.log.count) {
+      dialog = nbt::ui::Dialog();
+      const ServiceEntry& e =
+          s.service.log.entries[s.service.pending_delete];
+      snprintf(dialog_title, sizeof(dialog_title), "Delete entry?");
+      snprintf(dialog_text, sizeof(dialog_text),
+               "Delete %s on %s at %d km from your service log?",
+               e.item, e.date, e.km);
+      dialog.title = dialog_title;
+      dialog.text = dialog_text;
+      dialog.lines = 3;
+      dialog.items[0] = "Cancel";
+      dialog.items[1] = "Delete";
+      dialog.item_count = 2;
+      dialog.focus = 0;  // safe default
+      p.dialog = &dialog;
+    } else if (s.pending_clear != -2) {
       dialog = nbt::ui::Dialog();
       snprintf(dialog_title, sizeof(dialog_title), "Clear codes?");
       if (s.pending_clear == -1)

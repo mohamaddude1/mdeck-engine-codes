@@ -45,6 +45,13 @@ int main() {
   CHECK(e.no_answer() == 0);
   CHECK(bridge_covers(0x01) && !bridge_can_clear(0x01));  // codes-only
   CHECK(bridge_can_clear(0x12) && !bridge_covers(0x43));
+  // Service (beta) policy: 60 read-only, 63 codes-only now,
+  // 22 dropped, read on 12/29/60 only.
+  CHECK(bridge_covers(0x60) && !bridge_can_codes(0x60) &&
+        bridge_can_read(0x60));
+  CHECK(bridge_can_read(0x12) && bridge_can_read(0x29) &&
+        !bridge_can_read(0x63) && !bridge_can_clear(0x63));
+  CHECK(!bridge_covers(0x22));
 
   // Ident read (policy read) sanitizes to printable.
   CHECK(read_ident(mock, e, 0));

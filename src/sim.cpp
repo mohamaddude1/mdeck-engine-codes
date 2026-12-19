@@ -154,7 +154,7 @@ int check_touch(AppState& lst, AppState& opt, AppState& home) {
   if (tap_slot(opt, 6, &a) || g_view.actions[a.index] != kActExit) {
     printf("FAIL touch-options exit\n"); rc = 1;
   }
-  if (tap_slot(home, 5, &a) || a.kind != nbt::ui::Action::kChoose ||
+  if (tap_slot(home, 6, &a) || a.kind != nbt::ui::Action::kChoose ||
       g_view.actions[a.index] != kActExit) {
     printf("FAIL touch-home exit\n"); rc = 1;
   }
@@ -268,12 +268,23 @@ int check_touch() {
   MockTransport mock;
   AppState base; base.init(); base.diag_available = true;
   scan_all(mock, base.engine, NULL, NULL, NULL);
+  service_read_all(mock, &base.service);
+  {
+    ServiceEntry e; e.init();
+    snprintf(e.date, sizeof(e.date), "2026-12-01");
+    e.km = 66500;
+    snprintf(e.item, sizeof(e.item), "Engine oil");
+    snprintf(e.notes, sizeof(e.notes), "DIY");
+    base.service.log.add(e);
+    base.service.draft = e;
+  }
   struct { const char* label; int screen; size_t focus; } cases[] = {
       {"home", kHome, 0},     {"ecu-list", kList, 0},
       {"ecu-list-end", kList, 11}, {"detail", kDetail, 0},
       {"dtc", kDtc, 0},       {"saved", kSaved, 0},
       {"batches", kBatches, 0}, {"batch", kBatch, 0},
       {"options", kOptions, 0}, {"summary", kSummary, 0},
+      {"service", kService, 0}, {"service-edit", kServiceEdit, 0},
       {"working", kWorking, 0}};
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     AppState s = base;
@@ -502,7 +513,7 @@ int main(int argc, char** argv) {
   // 21: Home with the Exit tile focused (touch/wheel exit).
   {
     AppState home; home.init(); home.diag_available = true;
-    rc |= render(dir, "21-home-exit", home, 5);
+    rc |= render(dir, "21-home-exit", home, 6);
   }
   // 22: DTC breakdown for an unknown code (ZGW CD0600): no bundled
   // catalogue, so the title is the generic subsystem decode.
@@ -553,8 +564,8 @@ int main(int argc, char** argv) {
     const size_t seq[] = {0, 1, 5, 11, 10, 0};
     rc |= render_focus_seq(lst, seq, 6, "wheel-list");
     AppState home; home.init(); home.diag_available = true;
-    const size_t hseq[] = {0, 1, 2, 3, 4, 5, 6, 0};
-    rc |= render_focus_seq(home, hseq, 8, "wheel-home");
+    const size_t hseq[] = {0, 1, 2, 3, 4, 5, 6, 7, 0};
+    rc |= render_focus_seq(home, hseq, 9, "wheel-home");
     rc |= check_touch(lst, opt, home);
     const size_t oseq[] = {0, 1, 2, 3, 4, 5, 6, 0};
     rc |= render_focus_seq(opt, oseq, 8, "wheel-options");
@@ -571,6 +582,30 @@ int main(int argc, char** argv) {
     snprintf(fb.toast, sizeof(fb.toast),
              "Scan: 12/12 answered, 1 faulted, 0 no answer");
     rc |= render(dir, "28-home-bridge-only", fb, 0);
+  }
+
+  // 29-31: Service (beta) read-only: CBS list + manual log,
+  // entry editor, empty state. No reset dialog in this build.
+  {
+    MockTransport smock;
+    AppState svc; svc.init(); svc.diag_available = true;
+    service_read_all(smock, &svc.service);
+    ServiceEntry e; e.init();
+    snprintf(e.date, sizeof(e.date), "2026-12-01");
+    e.km = 66500;
+    snprintf(e.item, sizeof(e.item), "Engine oil");
+    snprintf(e.notes, sizeof(e.notes), "DIY");
+    svc.service.log.add(e);
+    svc.screen = kService;
+    rc |= render(dir, "29-service-beta", svc, 0);
+    AppState edit = svc;
+    edit.screen = kServiceEdit;
+    edit.service.edit_index = 0;
+    edit.service.draft = edit.service.log.entries[0];
+    rc |= render(dir, "30-service-entry-edit", edit, 2);
+    AppState empty; empty.init(); empty.diag_available = true;
+    empty.screen = kService;
+    rc |= render(dir, "31-service-empty", empty, 1);
   }
 
   // 9: diagnostics channel not granted.

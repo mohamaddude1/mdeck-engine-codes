@@ -1,13 +1,14 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # MDeck Engine Codes
 
-Version **0.6.2**. One native NBTFoundry SDK app that scans and clears
+Version **0.6.4**. One native NBTFoundry SDK app that scans and clears
 fault codes through the signed bridge diag policy only: **12 of the
 36 ECUs** of a 2019 BMW M5 F90 pre-LCI (NBTevo_W20204I, 1440x540).
 Only 12 of 36 ECUs can be scanned in this build; the other 24 are
 not asked, and the app says so on the home screen rather than
 implying a full-car scan.
-01 10 21 22 are codes-only; 12 13 18 19 29 40 5D 63 are codes+clear.
+01 10 21 63 are codes-only; 12 13 18 19 29 40 5D are codes+clear;
+the cluster 60 is service-read only (read also on 12/29).
 ECUs outside the policy are never asked. Twin DME 0x12 (right) /
 0x13 (left) are always separate, KAFAS is 0x5D, BDC 0x40.
 Powertrains with only one DME are handled by the DME MODE setting
@@ -105,7 +106,7 @@ titles come from, in order:
 The signed bridge diag policy is capped by NBT Manager at **12 rules
 and 160 characters**, and a signed policy **cannot rotate**: the ECU
 set is fixed at packaging time. This package therefore covers exactly
-the 12 ECUs in its policy (155 chars) and nothing else — there is no
+the 12 ECUs in its policy (158 chars) and nothing else — there is no
 direct network route around the policy in this build, and
 `tools/check_registry.py` fails if one appears in `src/`. The other
 24 registry ECUs are out of scope for this app; the UI and install
@@ -113,8 +114,10 @@ text say "Bridge only: 12 of 36 ECUs" rather than implying full-car
 coverage.
 
 What the app sends, only to policy ECUs: read/codes/clear UDS
-services (`19 02`, `19 04`, `14 FF FF FF`, `22 F187`). No coding,
-routines, control or writes; `tools/check_registry.py` also fails if
+services (`19 02`, `19 04`, `14 FF FF FF`, `22 F187` ident at the
+read ECUs, `22 10 01` CBS service read at 12/29/60). No coding,
+routines, control or writes; a CBS reset (`2E`) is refused in-app
+and never sent in this build; `tools/check_registry.py` also fails if
 runner/control/write/routine/drive capabilities appear in the
 package args. A clear on a codes-only ECU is refused in-app before
 the manager is asked.
@@ -142,7 +145,7 @@ make qnx         # build/mdeck-clear-codes-qnx (QNX 6.5 ARMv7 payload)
 make check       # test + qnx + kdMain/static-init checks
 make package-staging   # unsigned payload set + SHA256SUMS (not installable)
 make package MANAGER_DIR=../manager APP_KEY=/path/to/your-key.pem SEQ=1
-                 # signed build/mdeck-engine-codes-0.6.2-seq1.nbt
+                 # signed build/mdeck-engine-codes-0.6.4-seq1.nbt
 ```
 
 Overrides work the same way, e.g.
@@ -172,3 +175,17 @@ diag policy only (12 of 36 ECUs, 4 of them codes-only), and the UI
 says so. The parked gate is fail-closed: a clear needs a fresh
 speed-0 + gear-P/N car-data reading, unknown blocks. See
 `release/notes/0.6.2.md`. Earlier release notes are kept for history.
+
+## v0.6.3 Service (beta), read-only + manual log
+
+Home gains a **Service (beta)** tile: CBS service items read
+from the car (`22 10 01` at 0x12/0x29/0x60, CBS6) with
+remaining/due per item, plus a manual service log
+(`service-log.tsv` in the app data dir, newest first) with
+add/edit/delete (preset item/notes, tilt steps date/km, push
+steps bigger, delete asks first with Cancel default). Reset
+is **not** in this build: the signed policy has no control
+permission, so pushing a CBS item says so plainly and nothing
+is sent. The policy traded 22:codes for 60:read and 63 clear
+for read on 12/29 (158 chars, 12 rules). Not car-proven yet.
+See `release/notes/0.6.4.md` (0.6.3 Service beta notes in `release/notes/0.6.3.md`).

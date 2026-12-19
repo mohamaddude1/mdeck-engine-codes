@@ -22,7 +22,7 @@ export TMPDIR := $(abspath build)
 $(shell mkdir -p build screenshots)
 HOST_CXXFLAGS := -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
 	-Isrc $(NBT_SDK_INC) $(NBT_SDK_UI_INC)
-VERSION ?= 0.6.2
+VERSION ?= 0.6.4
 # Signing inputs have no defaults: the packager supplies their own
 # sequence number, NBT Manager checkout and signing key, e.g.
 #   make package MANAGER_DIR=../manager APP_KEY=/path/to/key.pem SEQ=1
@@ -41,6 +41,7 @@ test: build/test
 	./build/test
 	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_dtc.cpp -o build/test-dtc && ./build/test-dtc
 	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_settings.cpp -o build/test-settings && ./build/test-settings
+	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc tests/test_service.cpp -o build/test-service && ./build/test-service
 	python3 tools/check_registry.py
 
 

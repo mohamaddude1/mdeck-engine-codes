@@ -29,7 +29,7 @@ struct MockTransport : Transport {
   bool parked;
   char log[8192];
   int calls;
-  MockTransport() : parked(true), calls(0) { log[0] = 0; demo(); }
+  MockTransport() : parked(true), calls(0) { log[0] = 0; demo(); cbs_demo(); }
   void note(const char* what, uint8_t ecu) {
     ++calls;
     const size_t used = strlen(log);
@@ -89,6 +89,56 @@ struct MockTransport : Transport {
     const char* v = "MOCK-PART-0001";
     const size_t n = strlen(v) < cap ? strlen(v) : cap;
     memcpy(out, v, n); *size = n;
+    return kOk;
+  }
+
+  // Service (beta) demo CBS: oil/pads/fluid/check/plugs/gearbox
+  // plus an MOT item. Read-only, like the community build.
+  struct CbsDemo { uint8_t owner, id; int value, unit, count, avail,
+                   month, year; };
+  CbsDemo cbs[8];
+  int cbs_n;
+  void cbs_demo() {
+    cbs_n = 7;
+    cbs[0] = {0x12, 0x01, 1200, 1, 3, 80, 3, 27};
+    cbs[1] = {0x29, 0x02, 450, 1, 1, 35, 9, 26};
+    cbs[2] = {0x29, 0x06, 900, 1, 1, 60, 6, 27};
+    cbs[3] = {0x60, 0x03, 180, 2, 2, 50, 12, 26};
+    cbs[4] = {0x60, 0x11, 700, 1, 2, 45, 3, 27};
+    cbs[5] = {0x60, 0x0A, 60, 0, 0, 60, 0, 0};
+    cbs[6] = {0x60, 0x20, 300, 2, 0, 80, 5, 27};
+  }
+  int request_raw(uint8_t ecu, const uint8_t* req, size_t req_n,
+                  uint8_t* out, size_t cap, size_t* size,
+                  uint8_t* nrc) {
+    note("raw", ecu); *size = 0; *nrc = 0;
+    if (req_n >= 3 && req[0] == 0x22 && req[1] == 0x10 &&
+        req[2] == 0x01) {
+      if (cap < 3) return kMalformed;
+      out[0] = 0x62; out[1] = 0x10; out[2] = 0x01;
+      size_t w = 3;
+      for (int i = 0; i < cbs_n; ++i) {
+        if (cbs[i].owner != ecu || w + 12 > cap) continue;
+        uint8_t* p = out + w;
+        memset(p, 0, 12);
+        p[0] = cbs[i].id;
+        p[1] = static_cast<uint8_t>(cbs[i].value >> 8);
+        p[2] = static_cast<uint8_t>(cbs[i].value);
+        p[3] = static_cast<uint8_t>(cbs[i].unit);
+        p[4] = static_cast<uint8_t>(cbs[i].count);
+        p[5] = static_cast<uint8_t>(cbs[i].avail);
+        p[6] = 0xFF;
+        p[7] = static_cast<uint8_t>(
+            (cbs[i].month ? cbs[i].month : 0x0F) | 0x10);
+        p[8] = static_cast<uint8_t>(cbs[i].year ? cbs[i].year
+                                                : 0x3F);
+        p[9] = 0xFF;
+        w += 12;
+      }
+      *size = w;
+      return kOk;
+    }
+    *nrc = 0x31;
     return kOk;
   }
 };

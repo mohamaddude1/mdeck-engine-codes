@@ -9,7 +9,7 @@ show,controller
 --bridge-optional
 diag,touch,car-data,status,live-settings
 --bridge-diag
-01:codes,10:codes,12:codes+clear,13:codes+clear,18:codes+clear,19:codes+clear,21:codes,22:codes,29:codes+clear,40:codes+clear,5d:codes+clear,63:codes+clear
+01:codes,10:codes,12:read+codes+clear,13:codes+clear,18:codes+clear,19:codes+clear,21:codes,29:read+codes+clear,40:codes+clear,5d:codes+clear,60:read,63:codes
 --bridge-cds
 driving.speedActual,driving.gear
 --setting
@@ -32,10 +32,12 @@ Car|2019 BMW M5 F90 pre-LCI
 ECUs|12 of 36 via bridge policy, DME mode Auto/Twin/Single
 --property
 Route|Bridge diag only, no direct network route
+--property
+Service|Service (beta): CBS due items + manual log, read-only
 --text
 Bridge-only: 12 of 36 ECUs in the signed bridge diag policy.
 --text
-01 10 21 22 codes-only; 12 13 18 19 29 40 5D 63 codes+clear.
+01 10 21 63 codes-only; 12 13 18 19 29 40 5D codes+clear;
 --text
 Scan 19 02 0C, clear 14 FF FF FF, re-read after every clear.
 --text
@@ -47,6 +49,10 @@ DME Auto: DME2 silent on repeated probes while DME1 answers
 --text
 = NOT FITTED - SINGLE DME, excluded from faults/clears.
 --text
-No fault catalogue is bundled: generic decode, small verified
+60 cluster service-read only, read also on 12/29. Service
 --text
-table, or your own dtc-catalog.tsv.
+(beta) shows CBS due items + your manual log; reset is not
+--text
+in this build. No fault catalogue: generic decode, small
+--text
+verified table, or your own dtc-catalog.tsv.

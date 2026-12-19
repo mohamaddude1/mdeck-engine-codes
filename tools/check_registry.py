@@ -5,12 +5,15 @@ release/package.args drift from the 36-ECU registry table below
 (2019 F90 pre-LCI, NBTevo_W20204I; twin DME 0x12/0x13 separate,
 KAFAS 0x5D). Self-contained: no files outside this repo are read.
 
-Bridge-only (v0.6.2): the signed bridge-diag policy is the only
-diagnostic route, covering 12 ECUs (155 chars, inside the manager
-12-rule/160-char cap). The package text must disclose the 12-of-36
-coverage, codes-only ECUs, the fail-closed parked gate and that no
-fault catalogue is bundled. No direct-network route may exist in
-src/, and no runner/control/write/routine/drive capabilities."""
+Bridge-only (v0.6.3): the signed bridge-diag policy is the only
+diagnostic route, covering 12 ECUs (158 chars, inside the manager
+12-rule/160-char cap). Service (beta) traded 22:codes for 60:read
+and 63 clear for read on 12/29; reset is not in this build (no
+control permission). The package text must disclose the 12-of-36
+coverage, codes-only ECUs, the fail-closed parked gate, the
+read-only service page and that no fault catalogue is bundled.
+No direct-network route may exist in src/, and no
+runner/control/write/routine/drive capabilities."""
 import os, re
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,11 +73,15 @@ for row, e in zip(rows, ECUS):
     assert (row[4] == "true") == e[4], row
 assert sorted(int(r[0], 16) for r in rows) == registry
 
-SUBSET = [0x01, 0x10, 0x12, 0x13, 0x18, 0x19, 0x21, 0x22,
-          0x29, 0x40, 0x5D, 0x63]
-CLEARABLE = [0x12, 0x13, 0x18, 0x19, 0x29, 0x40, 0x5D, 0x63]
-policy = ",".join("%02x:%s" % (a, "codes+clear" if a in CLEARABLE
-                               else "codes") for a in SUBSET)
+RULES = [(0x01, "codes"), (0x10, "codes"),
+         (0x12, "read+codes+clear"), (0x13, "codes+clear"),
+         (0x18, "codes+clear"), (0x19, "codes+clear"),
+         (0x21, "codes"), (0x29, "read+codes+clear"),
+         (0x40, "codes+clear"), (0x5D, "codes+clear"),
+         (0x60, "read"), (0x63, "codes")]
+SUBSET = [a for a, _ in RULES]
+policy = ",".join("%02x:%s" % (a, r) for a, r in RULES)
+assert len(policy) == 158, len(policy)
 assert all(a in registry for a in SUBSET)
 assert len(policy) <= 160 and len(SUBSET) <= 12, "manager diag cap"
 
@@ -110,8 +117,10 @@ for bad in ("runner", ":control", "+control", ":write", "+write",
 # Honest disclosure in the install text/properties.
 for need in ("Bridge-only: 12 of 36", "codes-only", "codes+clear",
              "re-read after every clear", "fresh speed 0",
-             "fail-closed", "No fault catalogue is bundled",
-             "NOT FITTED - SINGLE DME"):
+             "fail-closed", "No fault catalogue",
+             "NOT FITTED - SINGLE DME", "Service",
+             "60 cluster service-read only",
+             "reset is not"):
     assert need in args, "package.args must disclose: %s" % need
 for bad in ("HSFZ", "6801", "ENET", "all 36 ECUs"):
     assert bad not in args, "package.args must not claim: %s" % bad

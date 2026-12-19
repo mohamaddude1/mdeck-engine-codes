@@ -25,16 +25,19 @@ enum DiagStatus {
 static const uint8_t kDtcMask = 0x0C;
 static const int kMaxCodesStored = 32;
 
-// Bridge-only (v0.6.2): the signed bridge diag policy caps at 12
+// Bridge-only (v0.6.3): the signed bridge diag policy caps at 12
 // rules / 160 chars, so this package covers exactly the 12 ECUs in
-// its policy -- 8 codes+clear, 4 codes-only -- out of the 36-ECU
-// car registry in ecus.hpp. There is no direct-network route around
-// the policy in this build; ECUs outside the subset are never asked.
+// its policy -- 7 codes+clear, 4 codes-only, cluster 0x60
+// service-read only (read also on 0x12/0x29 for Service beta) --
+// out of the 36-ECU car registry in ecus.hpp. There is no
+// direct-network route around the policy in this build; ECUs
+// outside the subset are never asked, and no CBS service write
+// is ever sent: Service is read + manual log only here.
 static const uint8_t kBridgeAddrs[] = {0x12, 0x13, 0x18, 0x19, 0x29,
-                                       0x10, 0x40, 0x01, 0x63, 0x5D,
-                                       0x22, 0x21};  // registry order
+                                       0x10, 0x40, 0x01, 0x60, 0x63,
+                                       0x5D, 0x21};  // registry order
 static const uint8_t kBridgeClearAddrs[] = {0x12, 0x13, 0x18, 0x19,
-                                            0x29, 0x40, 0x5D, 0x63};
+                                            0x29, 0x40, 0x5D};
 inline bool bridge_covers(uint8_t ecu) {
   for (size_t i = 0; i < sizeof(kBridgeAddrs); ++i)
     if (kBridgeAddrs[i] == ecu) return true;
@@ -44,6 +47,12 @@ inline bool bridge_can_clear(uint8_t ecu) {
   for (size_t i = 0; i < sizeof(kBridgeClearAddrs); ++i)
     if (kBridgeClearAddrs[i] == ecu) return true;
   return false;
+}
+inline bool bridge_can_codes(uint8_t ecu) {
+  return bridge_covers(ecu) && ecu != 0x60;  // 60 is read-only
+}
+inline bool bridge_can_read(uint8_t ecu) {
+  return ecu == 0x12 || ecu == 0x29 || ecu == 0x60;
 }
 inline int active_count() { return (int)sizeof(kBridgeAddrs); }
 inline int active_index(int k) {  // registry index of subset entry k
@@ -80,6 +89,13 @@ struct Transport {
   // 19 04 code FF freeze-frame snapshot; default unsupported.
   virtual int snapshot(uint8_t, const uint8_t*, uint8_t*, size_t,
                        size_t* size, uint8_t* nrc) {
+    *size = 0; *nrc = 0; return kRefused;
+  }
+  // Raw UDS request (Service beta: 22 10 01 read only).
+  // out = full positive reply (62...); an ECU negative
+  // reply sets *nrc and returns kOk. Default: refused, no byte.
+  virtual int request_raw(uint8_t, const uint8_t*, size_t, uint8_t*,
+                          size_t, size_t* size, uint8_t* nrc) {
     *size = 0; *nrc = 0; return kRefused;
   }
 };

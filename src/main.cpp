@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-/* MDeck Engine Codes v0.6.2 - ONE native QNX package, bridge-only.
+/* MDeck Engine Codes v0.6.3 - ONE native QNX package, bridge-only.
+ * Service (beta): CBS read + manual log only; reset is not in
+ * this build (no control permission, 2E refused in-app).
  * Diagnostics go through the signed bridge diag policy only: the
  * 12 ECUs it names (8 codes+clear, 4 codes-only) out of the 36-ECU
  * registry. No direct network route around the policy. Clearing is
@@ -44,6 +46,17 @@ struct DiagTransport : Transport {
            uint8_t* nrc) {
     return diag.read(ecu, did, out, cap, size, nrc);
   }
+  int request_raw(uint8_t ecu, const uint8_t* req, size_t req_n,
+                  uint8_t* out, size_t cap, size_t* size,
+                  uint8_t* nrc) {
+    uint8_t ans[1024]; size_t asz = 0;
+    const int st = diag.request(ecu, req, req_n, ans, sizeof(ans),
+                                &asz, 4000);
+    *nrc = (st == kOk && asz >= 3 && ans[0] == 0x7F) ? ans[2] : 0;
+    const size_t n = asz < cap ? asz : cap;
+    memcpy(out, ans, n); *size = n;
+    return st;
+  }
   int snapshot(uint8_t ecu, const uint8_t* code, uint8_t* out, size_t cap,
                size_t* size, uint8_t* nrc) {
     // UDS 19 04 <DTC> FF reportDTCSnapshotRecordByDTCNumber (all records).
@@ -60,10 +73,13 @@ struct DiagTransport : Transport {
 };
 
 // Bridge-only transport: exactly the signed --bridge-diag policy,
-// 12 ECUs (12-rule cap; 155 chars inside the 160 cap): 8 with
-// codes+clear, 4 codes-only. Anything outside the policy is refused
-// in-app before the manager is even asked; a codes-only ECU's clear
-// is refused the same way. Clear additionally needs the fail-closed
+// 12 ECUs (12-rule cap; 158 chars inside the 160 cap):
+// 01:codes,10:codes,12:read+codes+clear,13:codes+clear,
+// 18:codes+clear,19:codes+clear,21:codes,29:read+codes+clear,
+// 40:codes+clear,5d:codes+clear,60:read,63:codes
+// Anything outside the policy is refused in-app before the manager
+// is even asked. Service (beta) is read-only here: a 2E reset is
+// refused in-app, always. Clear additionally needs the fail-closed
 // parked gate (fresh speed 0 + gear P/N) before a byte is sent.
 bool parked_ok(void*);  // defined below
 struct BridgeTransport : Transport {
@@ -73,7 +89,7 @@ struct BridgeTransport : Transport {
   void begin_command() {}
   int codes(uint8_t ecu, uint8_t mask, uint8_t* out, size_t cap,
             size_t* size, uint8_t* nrc) {
-    if (!bridge_ok || !bridge_covers(ecu)) return kRefused;
+    if (!bridge_ok || !bridge_can_codes(ecu)) return kRefused;
     return bridge.codes(ecu, mask, out, cap, size, nrc);
   }
   int clear(uint8_t ecu, uint8_t* nrc) {
@@ -83,12 +99,24 @@ struct BridgeTransport : Transport {
   }
   int read(uint8_t ecu, uint16_t did, uint8_t* out, size_t cap,
            size_t* size, uint8_t* nrc) {
-    if (!bridge_ok || !bridge_covers(ecu)) return kRefused;
+    if (!bridge_ok || !bridge_can_read(ecu)) return kRefused;
     return bridge.read(ecu, did, out, cap, size, nrc);
+  }
+  // Service (beta) raw read only (22 ... at 12/29/60). Anything
+  // else, a 2E reset included, is refused before any byte.
+  int request_raw(uint8_t ecu, const uint8_t* req, size_t req_n,
+                  uint8_t* out, size_t cap, size_t* size,
+                  uint8_t* nrc) {
+    if (!bridge_ok || !bridge_can_read(ecu) || !req_n ||
+        req[0] != 0x22) {
+      *size = 0; *nrc = 0;
+      return kRefused;
+    }
+    return bridge.request_raw(ecu, req, req_n, out, cap, size, nrc);
   }
   int snapshot(uint8_t ecu, const uint8_t* code, uint8_t* out,
                size_t cap, size_t* size, uint8_t* nrc) {
-    if (!bridge_ok || !bridge_covers(ecu)) return kRefused;
+    if (!bridge_ok || !bridge_can_codes(ecu)) return kRefused;
     return bridge.snapshot(ecu, code, out, cap, size, nrc);
   }
   void route_label(char* buf, size_t cap) {
@@ -130,7 +158,7 @@ volatile bool g_cancel = false;
 volatile bool g_quit = false;
 enum Command { kCmdNone, kCmdScanAll, kCmdScanOne, kCmdClearOne, kCmdClearAll,
                kCmdIdent, kCmdSnapshot, kCmdSave, kCmdScanBatch,
-               kCmdClearBatch };
+               kCmdClearBatch, kCmdServiceRead };
 volatile int g_cmd = kCmdNone;
 volatile int g_cmd_arg = 0;
 Transport* g_transport = NULL;
@@ -233,7 +261,7 @@ void* worker(void*) {
   pthread_mutex_unlock(&g_mu);
 
   while (!g_quit) {
-    if (g_cmd == kCmdNone || !g_transport) { usleep(20000); continue; }
+    if (g_cmd == kCmdNone || !g_transport) { usleep(50000); continue; }
     const int cmd = g_cmd; const int arg = g_cmd_arg;
     g_cmd = kCmdNone; g_cancel = false;
     if (!g_sim) real.begin_command();
@@ -259,7 +287,9 @@ void* worker(void*) {
         : cmd == kCmdScanBatch
               ? batch_hi_for(arg, batch_size, active_count()) -
                     batch_lo_for(arg, batch_size)
-              : 1;
+              : cmd == kCmdServiceRead ? 3 : 1;
+    if (cmd == kCmdServiceRead)
+      g_state.work_current = ecu_index_of(0x12);
     g_state.work_batch = cmd == kCmdScanBatch || cmd == kCmdClearBatch
                              ? arg + 1 : 0;
     g_state.work_batch_total =
@@ -384,6 +414,39 @@ void* worker(void*) {
       pthread_mutex_unlock(&g_mu);
       save_session(work, "after-clear");
       finish_work(kSummary, s.not_parked ? "Stopped" : NULL);
+    } else if (cmd == kCmdServiceRead) {
+      ServiceState svc;
+      pthread_mutex_lock(&g_mu); svc = g_state.service;
+      pthread_mutex_unlock(&g_mu);
+      struct SvcLog {
+        static void fn(void*, const char* msg) {
+          beat_rearm();
+          nbt::app::log_info("engine-codes %s route=bridge", msg);
+        }
+      };
+      const int n = service_read_all(*g_transport, &svc,
+                                     &SvcLog::fn, NULL);
+      if (n > 0)
+        snprintf(svc.note, sizeof(svc.note),
+                 "Service (beta): %d items read", n);
+      else
+        snprintf(svc.note, sizeof(svc.note),
+                 "No service items answered - check the app "
+                 "permissions and read again");
+      nbt::app::log_info(
+          "engine-codes service read done items=%d route=bridge "
+          "owners 12:%d/%02X 29:%d/%02X 60:%d/%02X",
+          n, svc.owner_status[0], svc.owner_nrc[0],
+          svc.owner_status[1], svc.owner_nrc[1],
+          svc.owner_status[2], svc.owner_nrc[2]);
+      pthread_mutex_lock(&g_mu);
+      svc.log = g_state.service.log;
+      svc.edit_index = g_state.service.edit_index;
+      svc.draft = g_state.service.draft;
+      svc.pending_delete = g_state.service.pending_delete;
+      g_state.service = svc;
+      pthread_mutex_unlock(&g_mu);
+      finish_work(kService, svc.note);
     } else if (cmd == kCmdSave) {
       save_session(work, "manual", true);
       pthread_mutex_lock(&g_mu);
@@ -587,6 +650,9 @@ int main(int argc, char** argv) {
                      lifecycle.touch_fd(), lifecycle.controller_fd());
   snprintf(g_data_dir,sizeof(g_data_dir),"%s",lifecycle.data_dir());
   g_state.saved_count = count_saved(g_data_dir);
+  load_service_log(g_data_dir, &g_state.service.log);
+  nbt::app::log_info("engine-codes service log entries=%d",
+                     g_state.service.log.count);
   load_settings(g_data_dir, &g_state.settings);
   apply_dme_mode(g_state.engine, g_state.settings.dme_mode);
   nbt::app::log_info(
@@ -617,6 +683,7 @@ int main(int argc, char** argv) {
   size_t focus = 0;
   size_t dialog_focus = 0;  // 0 = Cancel, the safe default on open
   int last_pending = -2;
+  int last_service_dialog = -1;
   int last_screen = -1;
   uint64_t toast_until = 0;
   bool quit = false;
@@ -628,7 +695,12 @@ int main(int argc, char** argv) {
     if (snap.pending_clear != last_pending) {
       dialog_focus = 0; last_pending = snap.pending_clear;
     }
+    if (snap.service.pending_delete != last_service_dialog) {
+      dialog_focus = 0;
+      last_service_dialog = snap.service.pending_delete;
+    }
     nbt::ui::Page page;
+    lifecycle.tick(now, NULL, NULL); // heartbeat before render
     view.build(snap, page, focus);
     if (focus >= page.slots() && page.slots()) focus = page.slots() - 1;
     page.focus = focus;
@@ -642,6 +714,20 @@ int main(int argc, char** argv) {
       break;
     }
     for (nbt::ui::NavEvent ev; window.next(now, &ev);) {
+      const nbt::ui::NavKey orig_key = ev.key;
+      // Dialog moves wrap Cancel <-> confirm; OPTION dismisses
+      // the dialog (= Cancel, the safe answer).
+      if (page.dialog && page.dialog->item_count == 2 &&
+          (ev.key == nbt::ui::kNavPrev || ev.key == nbt::ui::kNavNext ||
+           ev.key == nbt::ui::kNavUp || ev.key == nbt::ui::kNavDown ||
+           ev.key == nbt::ui::kNavLeft ||
+           ev.key == nbt::ui::kNavRight)) {
+        dialog_focus = dialog_focus ? 0 : 1;
+        page.dialog->focus = dialog_focus;
+        ev.key = nbt::ui::kNavNone;
+      } else if (page.dialog && ev.key == nbt::ui::kNavOption) {
+        ev.key = nbt::ui::kNavBack;
+      }
       const size_t focus_before = page.focus;
       const size_t dialog_before = page.dialog ? page.dialog->focus : 0;
       const nbt::ui::Action a = window.handle(page, ev);
@@ -683,15 +769,59 @@ int main(int argc, char** argv) {
         case nbt::ui::Action::kGear:    // header gear
           open_options(snap.screen);
           break;
+        case nbt::ui::Action::kOther:
+          // Tilt left/right: adjust a focused service-entry row,
+          // otherwise move focus prev/next with wrap. Never dead.
+          if (ev.key == nbt::ui::kNavLeft ||
+              ev.key == nbt::ui::kNavRight) {
+            const int delta = ev.key == nbt::ui::kNavRight ? 1 : -1;
+            if (snap.screen == kServiceEdit &&
+                focus < view.items.count() &&
+                view.actions[focus] == kActEditRow) {
+              pthread_mutex_lock(&g_mu);
+              service_draft_adjust(&g_state.service.draft,
+                                   view.action_arg[focus], delta,
+                                   false);
+              pthread_mutex_unlock(&g_mu);
+            } else if (page.slots()) {
+              focus = delta > 0
+                          ? (focus + 1) % page.slots()
+                          : (focus + page.slots() - 1) % page.slots();
+              page.focus = focus;
+            }
+          }
+          break;
         case nbt::ui::Action::kDismiss:  // dialog dismissed = Cancel
-          pthread_mutex_lock(&g_mu); g_state.pending_clear = -2;
+          pthread_mutex_lock(&g_mu);
+          g_state.pending_clear = -2;
+          g_state.service.pending_delete = -1;
           pthread_mutex_unlock(&g_mu);
           break;
-        case nbt::ui::Action::kAnswer: {  // 0 Cancel, 1 Clear codes
+        case nbt::ui::Action::kAnswer: {  // 0 Cancel, 1 confirm
           const int pending = snap.pending_clear;
-          pthread_mutex_lock(&g_mu); g_state.pending_clear = -2;
+          const int pending_delete = snap.service.pending_delete;
+          pthread_mutex_lock(&g_mu);
+          g_state.pending_clear = -2;
+          g_state.service.pending_delete = -1;
           pthread_mutex_unlock(&g_mu);
-          if (a.index == 1 && pending == -1) start_cmd(kCmdClearAll, 0);
+          if (pending_delete >= 0) {
+            if (a.index == 1) {
+              pthread_mutex_lock(&g_mu);
+              const bool removed =
+                  g_state.service.log.remove_at(pending_delete);
+              const ServiceLog log_copy = g_state.service.log;
+              g_state.screen = kService;
+              pthread_mutex_unlock(&g_mu);
+              const bool saved = removed &&
+                  save_service_log(g_data_dir, log_copy);
+              pthread_mutex_lock(&g_mu);
+              snprintf(g_state.toast, sizeof(g_state.toast), "%s",
+                       saved ? "Entry deleted"
+                             : "Delete failed - log not saved");
+              pthread_mutex_unlock(&g_mu);
+              toast_until = now + 2500;
+            }
+          } else if (a.index == 1 && pending == -1) start_cmd(kCmdClearAll, 0);
           else if (a.index == 1 && pending <= -10)
             start_cmd(kCmdClearBatch, -10 - pending);
           else if (a.index == 1 && pending >= 0)
@@ -721,7 +851,11 @@ int main(int argc, char** argv) {
           } else if (snap.screen == kBatch) {
             pthread_mutex_lock(&g_mu); g_state.screen = kBatches;
             pthread_mutex_unlock(&g_mu);
-          } else if (snap.screen == kList || snap.screen == kBatches) {
+          } else if (snap.screen == kServiceEdit) {
+            pthread_mutex_lock(&g_mu); g_state.screen = kService;
+            pthread_mutex_unlock(&g_mu);
+          } else if (snap.screen == kList || snap.screen == kBatches ||
+                     snap.screen == kService) {
             pthread_mutex_lock(&g_mu); g_state.screen = kHome;
             pthread_mutex_unlock(&g_mu);
           }
@@ -823,6 +957,117 @@ int main(int argc, char** argv) {
                 pthread_mutex_unlock(&g_mu);
               }
               break;
+            case kActService:
+              pthread_mutex_lock(&g_mu);
+              load_service_log(g_data_dir, &g_state.service.log);
+              g_state.screen = kService;
+              pthread_mutex_unlock(&g_mu);
+              break;
+            case kActServiceRead: start_cmd(kCmdServiceRead, 0); break;
+            case kActCbsItem:
+              // Read-only here: no control permission in the
+              // signed policy, so reset is not offered at all.
+              pthread_mutex_lock(&g_mu);
+              snprintf(g_state.toast, sizeof(g_state.toast),
+                       "Reset is not in this build - service "
+                       "read and log only");
+              pthread_mutex_unlock(&g_mu);
+              toast_until = now + 2500;
+              break;
+            case kActLogAdd: {
+              pthread_mutex_lock(&g_mu);
+              ServiceEntry& d = g_state.service.draft;
+              d.init();
+              const time_t now_t = time(NULL);
+              struct tm tmv;
+              if (localtime_r(&now_t, &tmv))
+                strftime(d.date, sizeof(d.date), "%Y-%m-%d", &tmv);
+              else
+                snprintf(d.date, sizeof(d.date), "2026-01-01");
+              d.km = g_state.service.log.count
+                         ? g_state.service.log.entries[0].km : 0;
+              snprintf(d.item, sizeof(d.item), "%s",
+                       kServiceItems[0]);
+              snprintf(d.notes, sizeof(d.notes), "%s",
+                       kServiceNotes[0]);
+              g_state.service.edit_index = -1;
+              g_state.screen = kServiceEdit;
+              pthread_mutex_unlock(&g_mu);
+              break;
+            }
+            case kActLogEntry:
+              if (arg < 0 || arg >= snap.service.log.count) break;
+              pthread_mutex_lock(&g_mu);
+              g_state.service.draft =
+                  g_state.service.log.entries[arg];
+              g_state.service.edit_index = arg;
+              g_state.screen = kServiceEdit;
+              pthread_mutex_unlock(&g_mu);
+              break;
+            case kActEditRow: {
+              int delta = 1;
+              bool big = true;
+              if (orig_key == nbt::ui::kNavTap ||
+                  orig_key == nbt::ui::kNavHold) {
+                for (int h = 0; h < view.hits.count; ++h) {
+                  const mdeck::cards::Rect& r = view.hits.rects[h];
+                  if (r.slot != static_cast<int>(a.index)) continue;
+                  if (ev.x < r.x + r.w / 3) { delta = -1; big = false; }
+                  else if (ev.x > r.x + 2 * r.w / 3) {
+                    delta = 1; big = false;
+                  }
+                  break;
+                }
+              }
+              pthread_mutex_lock(&g_mu);
+              service_draft_adjust(&g_state.service.draft, arg,
+                                   delta, big);
+              pthread_mutex_unlock(&g_mu);
+              break;
+            }
+            case kActEditSave: {
+              pthread_mutex_lock(&g_mu);
+              const ServiceEntry draft = g_state.service.draft;
+              const int edit_index = g_state.service.edit_index;
+              bool ok = service_date_valid(draft.date) &&
+                        draft.item[0];
+              if (ok && edit_index >= 0)
+                ok = g_state.service.log.replace_at(edit_index,
+                                                    draft);
+              else if (ok)
+                ok = g_state.service.log.add(draft);
+              const ServiceLog log_copy = g_state.service.log;
+              if (ok) g_state.screen = kService;
+              pthread_mutex_unlock(&g_mu);
+              const bool saved = ok &&
+                  save_service_log(g_data_dir, log_copy);
+              pthread_mutex_lock(&g_mu);
+              snprintf(g_state.toast, sizeof(g_state.toast), "%s",
+                       saved ? "Service entry saved"
+                       : ok ? "Entry kept here, log file not saved"
+                            : "Log full or date not valid");
+              pthread_mutex_unlock(&g_mu);
+              toast_until = now + 2500;
+              nbt::app::log_info(
+                  "engine-codes service log save edit=%d ok=%d "
+                  "saved=%d entries=%d",
+                  edit_index, ok ? 1 : 0, saved ? 1 : 0,
+                  log_copy.count);
+              break;
+            }
+            case kActEditDelete:
+              if (snap.service.edit_index >= 0) {
+                pthread_mutex_lock(&g_mu);
+                g_state.service.pending_delete =
+                    g_state.service.edit_index;
+                pthread_mutex_unlock(&g_mu);
+              }
+              break;
+            case kActEditCancel:
+              pthread_mutex_lock(&g_mu);
+              g_state.screen = kService;
+              pthread_mutex_unlock(&g_mu);
+              break;
             case kActOptions: open_options(snap.screen); break;
             case kActSetBatch:
             case kActSetAutoSave:
@@ -850,10 +1095,15 @@ int main(int argc, char** argv) {
       }
       // Rebuild for the next event in this batch.
       pthread_mutex_lock(&g_mu); snap = g_state; pthread_mutex_unlock(&g_mu);
-      view.build(snap, page, focus);
+      lifecycle.tick(now, NULL, NULL); // heartbeat before render
+    view.build(snap, page, focus);
       page.focus = focus < page.slots() ? focus : 0;
       if (snap.pending_clear != last_pending) {
         dialog_focus = 0; last_pending = snap.pending_clear;
+      }
+      if (snap.service.pending_delete != last_service_dialog) {
+        dialog_focus = 0;
+        last_service_dialog = snap.service.pending_delete;
       }
       if (page.dialog) page.dialog->focus = dialog_focus;
     }
@@ -866,6 +1116,7 @@ int main(int argc, char** argv) {
       toast_until = 0;
       snap.toast[0] = 0;
     }
+    lifecycle.tick(now, NULL, NULL); // heartbeat before render
     view.build(snap, page, focus);
     if (focus >= page.slots() && page.slots()) focus = page.slots() - 1;
     page.focus = focus;
@@ -887,7 +1138,7 @@ int main(int argc, char** argv) {
   }
   g_quit = true;
   g_cancel = true;
-  if (have_worker) pthread_join(th, NULL);
+  if (have_worker) { nbt::app::Lifecycle::Beat beat(lifecycle); pthread_join(th, NULL); }
   g_lifecycle = NULL;
   window.close();
   lifecycle.close_fds();
