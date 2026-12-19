@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # MDeck Engine Codes
 
-Version **0.6.5** (0.6.4 is the catalogue beta merged/released 2026-12-19 via NBTFoundry community-apps PR #24; 0.6.5 focus-memory/log-rotation/no-retransmit-clear is not yet car-tested as packaged, catalogue pin later after car test). One native NBTFoundry SDK app that scans and clears
+Version **0.6.5** (0.6.4 is the catalogue beta merged/released 2026-12-19 via NBTFoundry community-apps PR #24; 0.6.5 focus-memory/log-rotation/no-retransmit-clear was car-tested 2026-12-19 on the F90 (all worked)). One native NBTFoundry SDK app that scans and clears
 fault codes through the signed bridge diag policy only: **12 of the
 36 ECUs** of a 2019 BMW M5 F90 pre-LCI (NBTevo_W20204I, 1440x540).
 Only 12 of 36 ECUs can be scanned in this build; the other 24 are
